@@ -8,9 +8,10 @@ from pathlib import Path
 
 import pytest
 
-from quest.catalog import choose
+from quest.catalog import Incident, choose
 from quest.evaluator import Check, Report
 from quest.evaluator import Evaluator
+from quest.main import Quest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -108,6 +109,62 @@ def test_release_rejects_reverting_the_healthy_decoy(monkeypatch):
     assert not all(check.state == "pass" for check in asyncio.run(evaluator._shop_versions()))
     images["catalog"] = "1.1.0"
     assert all(check.state == "pass" for check in asyncio.run(evaluator._shop_versions()))
+    evaluator.release_decoy = "fulfilment"
+    assert not all(check.state == "pass" for check in asyncio.run(evaluator._shop_versions()))
+    images["catalog"] = "1.0.0"
+    images["fulfilment"] = "1.1.0"
+    assert all(check.state == "pass" for check in asyncio.run(evaluator._shop_versions()))
+
+
+def test_release_choice_varies_culprit_path_defect_and_decoy():
+    choices = [choose(seed, "release") for seed in range(100)]
+    assert {choice.service for choice in choices} == {"orders", "storefront"}
+    assert {choice.path for choice in choices} == {"/orders", "/checkout", "/cart/checkout"}
+    assert {choice.intensity for choice in choices} == {1, 2}
+    assert {choice.decoy for choice in choices} == {"catalog", "fulfilment"}
+    assert all(choice.service != choice.decoy for choice in choices)
+
+
+def test_storefront_checkout_failure_confirms_impact():
+    evaluator = Evaluator("unused")
+
+    async def answer(_session, method, path, **_kwargs):
+        if path == "/products":
+            return 200, b'[{"id":1}]'
+        if path == "/cart/checkout":
+            return 503, b""
+        if path == "/orders" and method == "POST":
+            return 201, b'{"order_id":1}'
+        return 200, b"<h1>Checkout</h1>"
+
+    evaluator.request = answer
+    assert asyncio.run(evaluator.impact(None))
+
+
+def test_release_injection_targets_the_chosen_build_and_keeps_its_decoy(monkeypatch, tmp_path):
+    import quest.main as main_module
+
+    monkeypatch.setattr(main_module, "STATE", tmp_path / "run.json")
+    monkeypatch.setenv("QUEST_RELEASE_GAP_SECONDS", "0")
+    cases = (
+        ("orders", "/orders", 1, "catalog", "1.1.0-bad"),
+        ("storefront", "/checkout", 1, "fulfilment", "1.1.0-bad-checkout"),
+        ("storefront", "/cart/checkout", 2, "catalog", "1.1.1-slow-cart"),
+    )
+    for service, path, intensity, decoy, tag in cases:
+        quest = Quest()
+        quest.incident = Incident("release", service, decoy, path, 10, intensity, service)
+        commits = []
+
+        def commit(target, version, _message):
+            commits.append((target, version))
+            return "bad-commit"
+
+        monkeypatch.setattr(quest, "commit_image", commit)
+        asyncio.run(quest.inject_release())
+        assert commits == [(decoy, "1.1.0"), (service, tag)]
+        assert quest.incident.value == "bad-commit"
+        assert quest.evaluator.release_decoy == decoy
 
 
 def test_client_check_rejects_blocking_the_large_partner():
@@ -120,3 +177,43 @@ def test_client_check_rejects_blocking_the_large_partner():
     evaluator.request = answer
     checks = asyncio.run(evaluator._client_side_effects(None))
     assert [check.state for check in checks] == ["pass", "fail"]
+
+
+def test_checkout_page_waits_for_a_successful_firing_rule(monkeypatch, tmp_path):
+    import quest.main as main_module
+
+    monkeypatch.setattr(main_module, "STATE", tmp_path / "run.json")
+    quest = Quest()
+
+    class Response:
+        status = 200
+
+        def __init__(self, body):
+            self.body = body
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_):
+            return None
+
+        async def json(self):
+            return self.body
+
+    class Session:
+        body = None
+
+        def get(self, *_args, **_kwargs):
+            return Response(self.body)
+
+    quest.session = Session()
+    good = {"execution_status": {"status": "ok", "last_execution_date": "2026-12-02T12:00:00Z"},
+            "last_run": {"outcome": "succeeded", "alerts_count": {"active": 1, "new": 0}}}
+    quest.session.body = good
+    assert asyncio.run(quest.checkout_alert_active())
+    quest.session.body = {**good, "last_run": {"outcome": "succeeded", "alerts_count": {"active": 0, "new": 0}}}
+    assert not asyncio.run(quest.checkout_alert_active())
+    quest.session.body = {**good, "last_run": {"outcome": "failed", "alerts_count": {"active": 1, "new": 0}}}
+    assert not asyncio.run(quest.checkout_alert_active())
+    quest.session.body = {**good, "last_run": None}
+    assert not asyncio.run(quest.checkout_alert_active())

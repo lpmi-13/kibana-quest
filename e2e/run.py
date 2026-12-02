@@ -42,15 +42,9 @@ def until(label, check, seconds=300):
     raise RuntimeError(f"{label} did not become ready: {last}")
 
 
-def start(tag, kind):
-    published = yaml.safe_load(render_manifest.MANIFEST.read_text())
-    digests = {}
-    targets = {row[0]: row[1] for row in render_manifest.VMS}
-    for machine in published["playground"]["machines"]:
-        image, _, digest = machine["drives"][0]["source"].partition("@")
-        if not digest or not image.endswith(":" + tag):
-            raise RuntimeError("publish this tag with pinned digests before starting a real-VM check")
-        digests[targets[machine["name"]]] = digest
+def start(tag, kind, digests):
+    # Debug runs can use a development tag before the release gate. Supplying all five
+    # digests pins a reproducible run once the images have been uploaded.
     manifest = render_manifest.build("kibana-quest-e2e", tag, digests, debug=True, kind=kind)
     with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
         yaml.safe_dump(manifest, file, sort_keys=False)
@@ -68,8 +62,13 @@ def checks(session, repair):
     until("both app nodes", lambda: "app-02" in on(session, "desk-01", "kubectl --kubeconfig=/home/laborant/.kube/config get nodes", user="laborant"))
     until("live edge logs", lambda: int(on(session, "ops-01",
           "curl -fsS 'http://127.0.0.1:9200/shop-logs/_count?q=service.name:edge' | jq -r .count")) > 100)
+    until("ingest pipeline", lambda: '"quest-logs"' in on(session, "ops-01",
+          "curl -fsS http://127.0.0.1:9200/_ingest/pipeline/quest-logs"))
     until("dashboard", lambda: "Shop overview" in on(session, "ops-01",
           "curl -fsS -H 'kbn-xsrf: quest-e2e' http://127.0.0.1:5601/kibana/api/saved_objects/dashboard/shop-overview"))
+    for rule_id in ("quest-checkout-errors", "quest-partner-rejections", "quest-missing-pages"):
+        until(rule_id, lambda ident=rule_id: ident in on(session, "ops-01",
+              f"curl -fsS http://127.0.0.1:5601/kibana/api/alerting/rule/{ident}"))
 
     # A push from the learner workstation must reach the load balancer and survive reconciliation.
     on(session, "desk-01", """set -e
@@ -126,12 +125,15 @@ git push
 """, user="laborant")
         elif kind == "release":
             bad_commit = details["incident"]["value"]
+            decoy = details["incident"]["decoy"]
+            if decoy not in {"catalog", "fulfilment"}:
+                raise RuntimeError("unexpected release decoy")
             on(session, "desk-01", f"""set -e
 cd /home/laborant/platform
 git pull --ff-only
-catalog_commit=$(git log -1 --format=%H --grep='Update catalog release')
+decoy_commit=$(git log -1 --format=%H --grep='Update {decoy} release')
 git revert --no-edit {bad_commit}
-git revert --no-edit "$catalog_commit"
+git revert --no-edit "$decoy_commit"
 git push
 """, user="laborant")
         time.sleep(150)
@@ -153,14 +155,24 @@ git push
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--session", help="reuse an existing debug session")
-    parser.add_argument("--tag", help="start a new debug session from a published tag")
+    parser.add_argument("--tag", help="start a new debug session from an uploaded image tag")
+    parser.add_argument("--digest", action="append", default=[], metavar="TARGET=SHA256",
+                        help="pin an uploaded debug image; pass one for each VM target")
     parser.add_argument("--kind", choices=["lock", "client", "release"], default="lock")
     parser.add_argument("--repair", choices=["auto", "wrong", "none"], default="auto")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
     if not args.session and not args.tag:
         parser.error("pass --session or --tag")
-    session = args.session or start(args.tag, args.kind)
+    if args.digest and not args.tag:
+        parser.error("--digest requires --tag")
+    try:
+        digests = dict(pair.split("=", 1) for pair in args.digest)
+    except ValueError:
+        parser.error("each --digest must be TARGET=SHA256")
+    if len(digests) != len(args.digest):
+        parser.error("each --digest target must be unique")
+    session = args.session or start(args.tag, args.kind, digests)
     print(f"checking {session}", flush=True)
     try:
         checks(session, args.repair)

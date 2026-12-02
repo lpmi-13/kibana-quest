@@ -83,10 +83,35 @@ class Quest:
             if (await self.ready("http://127.0.0.1:9200/_cluster/health")
                     and await self.ready("http://127.0.0.1:5601/kibana/api/status")
                     and await self.ready("http://127.0.0.1:9201/metrics")
+                    and await self.ready("http://127.0.0.1/checkout")
+                    and await self.ready("http://127.0.0.1/cart/checkout")
                     and await self.ready("http://127.0.0.1/products")):
                 return True
             await asyncio.sleep(3)
         return False
+
+    async def checkout_alert_active(self):
+        try:
+            async with self.session.get(
+                "http://127.0.0.1:5601/kibana/api/alerting/rule/quest-checkout-errors",
+                timeout=aiohttp.ClientTimeout(total=5),
+            ) as response:
+                if response.status != 200:
+                    return False
+                rule = await response.json()
+            execution = rule.get("execution_status", {})
+            last_run = rule.get("last_run", {})
+            if not isinstance(execution, dict) or not isinstance(last_run, dict):
+                return False
+            counts = last_run.get("alerts_count", {})
+            if not isinstance(counts, dict):
+                return False
+            return (execution.get("status") in {"ok", "active"}
+                    and bool(execution.get("last_execution_date"))
+                    and last_run.get("outcome") == "succeeded"
+                    and int(counts.get("active", 0)) + int(counts.get("new", 0)) > 0)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, AttributeError):
+            return False
 
     async def connect(self, user, password, name):
         return await psycopg.AsyncConnection.connect(
@@ -133,13 +158,20 @@ class Quest:
             return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True, capture_output=True, text=True).stdout.strip()
 
     async def inject_release(self):
-        await asyncio.to_thread(self.commit_image, "catalog", "1.1.0", "Update catalog release")
+        await asyncio.to_thread(self.commit_image, self.incident.decoy, "1.1.0",
+                                f"Update {self.incident.decoy} release")
         gap = int(os.environ.get("QUEST_RELEASE_GAP_SECONDS", random.Random(self.incident.seed).randint(60, 90)))
         await asyncio.sleep(gap)
-        version = "1.1.0-bad" if self.incident.intensity == 1 else "1.1.1-slow"
-        bad = await asyncio.to_thread(self.commit_image, "orders", version, "Update orders release")
+        if self.incident.service == "orders":
+            version = "1.1.0-bad" if self.incident.intensity == 1 else "1.1.1-slow"
+        else:
+            suffix = {"/checkout": "checkout", "/cart/checkout": "cart"}[self.incident.path]
+            version = f"{'1.1.0-bad' if self.incident.intensity == 1 else '1.1.1-slow'}-{suffix}"
+        bad = await asyncio.to_thread(self.commit_image, self.incident.service, version,
+                                      f"Update {self.incident.service} release")
         self.incident = replace(self.incident, value=bad)
         self.evaluator.release = True
+        self.evaluator.release_decoy = self.incident.decoy
         self.save()
 
     async def prepare(self):
@@ -160,10 +192,14 @@ class Quest:
             await self.inject_release()
         for _ in range(24):
             if await self.evaluator.impact(self.session):
-                self.started = datetime.now(timezone.utc)
-                self.clock.page(time.time())
-                self.save()
-                return
+                for _ in range(18):
+                    if await self.checkout_alert_active():
+                        self.started = datetime.now(timezone.utc)
+                        self.clock.page(time.time())
+                        self.save()
+                        return
+                    await asyncio.sleep(5)
+                raise RuntimeError("The checkout alert did not fire on confirmed customer impact.")
             await asyncio.sleep(5)
         raise RuntimeError("Customer impact could not be confirmed.")
 
@@ -179,6 +215,7 @@ class Quest:
                     await self.inject_client()
                 else:
                     self.evaluator.release = True
+                    self.evaluator.release_decoy = self.incident.decoy
             while self.clock.phase in {"active", "checking"}:
                 report = await self.evaluator.evaluate(self.session)
                 self.clock.tick(time.time(), report.recovered)

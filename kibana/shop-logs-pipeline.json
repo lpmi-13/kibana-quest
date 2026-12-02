@@ -1,0 +1,38 @@
+{
+  "description": "Parse PostgreSQL log context for Shop logs while keeping the original message",
+  "processors": [
+    {
+      "grok": {
+        "if": "ctx['service.name'] == 'postgres'",
+        "field": "message",
+        "patterns": [
+          "^%{TIMESTAMP_ISO8601:postgres.logged_at} %{WORD:postgres.timezone} \\[%{NUMBER:postgres.pid:int}\\] %{NOTSPACE:postgres.connection} app=%{NOTSPACE:postgres.application} from %{NOTSPACE:postgres.remote} %{WORD:postgres.level}: %{GREEDYDATA:postgres.detail}$"
+        ],
+        "ignore_failure": true
+      }
+    },
+    {
+      "date": {
+        "if": "ctx.postgres != null && ctx.postgres.logged_at != null",
+        "field": "postgres.logged_at",
+        "formats": ["yyyy-MM-dd HH:mm:ss.SSS"],
+        "timezone": "UTC",
+        "target_field": "@timestamp"
+      }
+    },
+    {
+      "grok": {
+        "if": "ctx.postgres != null && ctx.postgres.detail != null",
+        "field": "postgres.detail",
+        "patterns": ["%{GREEDYDATA}Process holding the lock: %{NUMBER:postgres.blocking_pid:int}%{GREEDYDATA}"],
+        "ignore_failure": true
+      }
+    },
+    {
+      "script": {
+        "if": "ctx.postgres != null && ctx.postgres.pid != null",
+        "source": "ctx['process.pid'] = ctx.postgres.pid; ctx['client.application.name'] = ctx.postgres.application; ctx['log.level'] = ctx.postgres.level.toLowerCase();"
+      }
+    }
+  ]
+}

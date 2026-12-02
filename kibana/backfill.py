@@ -14,7 +14,8 @@ MARKER = Path("/var/lib/quest/backfill-done")
 
 
 def event(stamp, rng):
-    path = rng.choices(("/", "/products", "/orders"), weights=(2, 2, 3))[0]
+    path = rng.choices(("/", "/products", "/checkout", "/cart/checkout", "/orders"),
+                       weights=(2, 2, 2, 2, 3))[0]
     client = "large-partner" if rng.random() < 0.35 else f"partner-{rng.randint(1, 30):02d}"
     method = "POST" if path == "/orders" else "GET"
     status = 201 if path == "/orders" else 200
@@ -40,7 +41,7 @@ def bulk(events):
     for doc in events:
         lines.append(json.dumps({"index": {"_index": "shop-logs"}}))
         lines.append(json.dumps(doc))
-    req = Request(ES + "/_bulk", data=("\n".join(lines) + "\n").encode(),
+    req = Request(ES + "/_bulk?pipeline=quest-logs", data=("\n".join(lines) + "\n").encode(),
                   headers={"Content-Type": "application/x-ndjson"}, method="POST")
     with urlopen(req, timeout=30) as response:
         result = json.load(response)

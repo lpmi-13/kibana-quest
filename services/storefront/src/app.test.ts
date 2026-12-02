@@ -25,6 +25,27 @@ test('the page has the heading the evaluator looks for', async () => {
   assert.match(await response.text(), /<h1>Northwind Parts<\/h1>/);
 });
 
+test('both checkout paths work in the healthy release', async () => {
+  for (const path of ['/checkout', '/cart/checkout']) {
+    const response = await fetch(`${base}${path}`);
+    assert.equal(response.status, 200);
+    assert.match(await response.text(), /<h1>Checkout<\/h1>/);
+  }
+});
+
+test('the bad release affects only its chosen checkout path', async () => {
+  process.env.BAD_RELEASE = '1';
+  process.env.BAD_PATH = '/cart/checkout';
+  try {
+    assert.equal((await fetch(`${base}/cart/checkout`)).status, 503);
+    assert.equal((await fetch(`${base}/checkout`)).status, 200);
+    assert.equal((await fetch(`${base}/`)).status, 200);
+  } finally {
+    delete process.env.BAD_RELEASE;
+    delete process.env.BAD_PATH;
+  }
+});
+
 test('health reports the process', async () => {
   const response = await fetch(`${base}/healthz`);
   assert.equal(response.status, 200);

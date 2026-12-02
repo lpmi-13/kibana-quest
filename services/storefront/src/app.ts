@@ -5,6 +5,10 @@ const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>Northwind Parts</title></head>
 <body><h1>Northwind Parts</h1><p>Small parts, shipped quickly.</p></body></html>
 `;
+const CHECKOUT = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Checkout</title></head>
+<body><h1>Checkout</h1><p>Review your order before placing it.</p></body></html>
+`;
 
 export function createApp(registry: Registry = new Registry()): Server {
   const requests = new Counter({
@@ -32,6 +36,15 @@ export function createApp(registry: Registry = new Registry()): Server {
       send(response, 'other', 405, 'text/plain', 'method not allowed\n');
     } else if (path === '/') {
       send(response, '/', 200, 'text/html; charset=utf-8', PAGE);
+    } else if (path === '/checkout' || path === '/cart/checkout') {
+      if (['1', '2'].includes(process.env.BAD_RELEASE ?? '') && path === process.env.BAD_PATH) {
+        if (process.env.BAD_RELEASE === '2') {
+          await new Promise((resolve) => setTimeout(resolve, 6000));
+        }
+        send(response, path, 503, 'text/plain', 'checkout unavailable\n');
+      } else {
+        send(response, path, 200, 'text/html; charset=utf-8', CHECKOUT);
+      }
     } else if (path === '/healthz') {
       // Process liveness only.
       send(response, '/healthz', 200, 'application/json', '{"status":"ok"}');

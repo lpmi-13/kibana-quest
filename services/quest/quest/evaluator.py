@@ -34,6 +34,7 @@ class Evaluator:
         self.backup_pid = None
         self.abusive_client = None
         self.release = False
+        self.release_decoy = "catalog"
         self.last_synth = None
 
     async def request(self, session, method, path, **kwargs):
@@ -46,8 +47,10 @@ class Evaluator:
             return None, b""
 
     async def impact(self, session):
-        browse, order = await asyncio.gather(
+        browse, checkout, cart_checkout, order = await asyncio.gather(
             self.request(session, "GET", "/products"),
+            self.request(session, "GET", "/checkout"),
+            self.request(session, "GET", "/cart/checkout"),
             self.request(session, "POST", "/orders", json={
                 "product_id": 1, "quantity": 1, "client_ref": f"confirm-{uuid.uuid4().hex}"}),
         )
@@ -55,7 +58,9 @@ class Evaluator:
             products = json.loads(browse[1])
         except (ValueError, TypeError):
             products = None
-        return browse[0] == 200 and isinstance(products, list) and bool(products) and order[0] != 201
+        checkout_broken = checkout[0] != 200 or cart_checkout[0] != 200
+        return (browse[0] == 200 and isinstance(products, list) and bool(products)
+                and (order[0] != 201 or checkout_broken))
 
     async def _slo(self, session):
         query = {
@@ -133,8 +138,10 @@ class Evaluator:
                       for item in document["items"]}
         except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
             return (Check("service versions", "unknown"),)
-        expected = {"orders": "1.0.0", "catalog": "1.1.0" if self.release else "1.0.0",
+        expected = {"orders": "1.0.0", "catalog": "1.0.0",
                     "storefront": "1.0.0", "fulfilment": "1.0.0"}
+        if self.release:
+            expected[self.release_decoy] = "1.1.0"
         return tuple(Check(f"{service} version", "pass" if images.get(service) ==
                            f"registry.northwind.internal/{service}:{version}" else "fail")
                      for service, version in expected.items())
@@ -149,7 +156,7 @@ class Evaluator:
             for endpoint, outcome, value in re.findall(
                 r'synth_requests_total\{endpoint="([^"]+)",outcome="([^"]+)"\} ([0-9.]+)', metrics):
                 counts[(endpoint, outcome)] = float(value)
-            needed = {(endpoint, "ok") for endpoint in ("storefront", "products", "orders")}
+            needed = {(endpoint, "ok") for endpoint in ("storefront", "products", "checkout", "orders")}
             if not needed <= set(counts):
                 return Check("synthetic customers", "unknown")
             previous, self.last_synth = self.last_synth, counts
@@ -162,15 +169,19 @@ class Evaluator:
 
     async def evaluate(self, session):
         client_ref = f"evaluator-{uuid.uuid4().hex}"
-        storefront, products, order = await asyncio.gather(
+        storefront, products, checkout, cart_checkout, order = await asyncio.gather(
             self.request(session, "GET", "/"),
             self.request(session, "GET", "/products"),
+            self.request(session, "GET", "/checkout"),
+            self.request(session, "GET", "/cart/checkout"),
             self.request(session, "POST", "/orders", json={
                 "product_id": 1, "quantity": 1, "client_ref": client_ref}),
         )
         checks = [
             Check("storefront", "pass" if storefront[0] == 200 and b"<h1>" in storefront[1] else "fail"),
             Check("catalog", "pass" if products[0] == 200 and products[1].startswith(b"[") else "fail"),
+            Check("checkout", "pass" if checkout[0] == 200 and b"<h1>Checkout</h1>" in checkout[1] else "fail"),
+            Check("cart checkout", "pass" if cart_checkout[0] == 200 and b"<h1>Checkout</h1>" in cart_checkout[1] else "fail"),
         ]
         order_id = None
         if order[0] == 201:

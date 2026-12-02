@@ -27,13 +27,18 @@ shop-images:
 	docker build -q --target runtime --build-arg BAD_RELEASE=1 -t $(SHOP_REGISTRY)/orders:1.1.0-bad services/orders
 	docker build -q --target runtime --build-arg BAD_RELEASE=2 -t $(SHOP_REGISTRY)/orders:1.1.1-slow services/orders
 	docker build -q --target runtime -t $(SHOP_REGISTRY)/storefront:1.0.0 services/storefront
+	docker build -q --target runtime --build-arg BAD_RELEASE=1 --build-arg BAD_PATH=/checkout -t $(SHOP_REGISTRY)/storefront:1.1.0-bad-checkout services/storefront
+	docker build -q --target runtime --build-arg BAD_RELEASE=1 --build-arg BAD_PATH=/cart/checkout -t $(SHOP_REGISTRY)/storefront:1.1.0-bad-cart services/storefront
+	docker build -q --target runtime --build-arg BAD_RELEASE=2 --build-arg BAD_PATH=/checkout -t $(SHOP_REGISTRY)/storefront:1.1.1-slow-checkout services/storefront
+	docker build -q --target runtime --build-arg BAD_RELEASE=2 --build-arg BAD_PATH=/cart/checkout -t $(SHOP_REGISTRY)/storefront:1.1.1-slow-cart services/storefront
 	docker build -q --target catalog -t $(SHOP_REGISTRY)/catalog:1.0.0 services/shop
 	docker build -q --target catalog -t $(SHOP_REGISTRY)/catalog:1.1.0 services/shop
 	docker build -q --target fulfilment -t $(SHOP_REGISTRY)/fulfilment:1.0.0 services/shop
+	docker build -q --target fulfilment -t $(SHOP_REGISTRY)/fulfilment:1.1.0 services/shop
 	@for image in $(SYSTEM_IMAGES); do docker pull -q $$image; done
 	mkdir -p $(IMAGES)
 	docker save -o $(IMAGES)/system.tar $(SYSTEM_IMAGES)
-	docker save -o $(IMAGES)/shop.tar $(SHOP_REGISTRY)/orders:1.0.0 $(SHOP_REGISTRY)/orders:1.1.0-bad $(SHOP_REGISTRY)/orders:1.1.1-slow $(SHOP_REGISTRY)/storefront:1.0.0 $(SHOP_REGISTRY)/catalog:1.0.0 $(SHOP_REGISTRY)/catalog:1.1.0 $(SHOP_REGISTRY)/fulfilment:1.0.0
+	docker save -o $(IMAGES)/shop.tar $(SHOP_REGISTRY)/orders:1.0.0 $(SHOP_REGISTRY)/orders:1.1.0-bad $(SHOP_REGISTRY)/orders:1.1.1-slow $(SHOP_REGISTRY)/storefront:1.0.0 $(SHOP_REGISTRY)/storefront:1.1.0-bad-checkout $(SHOP_REGISTRY)/storefront:1.1.0-bad-cart $(SHOP_REGISTRY)/storefront:1.1.1-slow-checkout $(SHOP_REGISTRY)/storefront:1.1.1-slow-cart $(SHOP_REGISTRY)/catalog:1.0.0 $(SHOP_REGISTRY)/catalog:1.1.0 $(SHOP_REGISTRY)/fulfilment:1.0.0 $(SHOP_REGISTRY)/fulfilment:1.1.0
 
 images: generated shop-images
 	@for vm in $(VMS); do \

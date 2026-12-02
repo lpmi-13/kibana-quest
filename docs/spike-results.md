@@ -1,6 +1,6 @@
 # Platform checks
 
-The plan's proposed paid-tier budget is 10 vCPU and 15.5 GiB across five VMs. The local rootfs image build finished for all five targets on 2026-12-02. The resulting local `ops` image was about 4.9 GB after setting Elastic file ownership during the image copy. These are image-build observations, not playground resource or startup measurements.
+The plan's proposed paid-tier budget is 10 vCPU and 15.5 GiB across five VMs. The local rootfs image build finished for all five targets on 2026-12-02 after the ingest, alert and release-variation work. Docker reports 4.90 GB for the `ops` image and 2.33 GB for `app-server`. The shop image archive, including the extra storefront fault variants, is 373 MB. These are image-build observations, not playground resource or startup measurements.
 
 | Check | Current evidence | Still needed |
 | --- | --- | --- |

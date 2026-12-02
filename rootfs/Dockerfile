@@ -107,6 +107,6 @@ RUN set -eu; \
     chmod 600 /etc/quest/kubeconfig /etc/quest/ops.env; \
     rm -f /etc/nginx/sites-enabled/default; \
     ln -s /etc/nginx/sites-available/shop /etc/nginx/sites-enabled/shop; \
-    systemctl enable elasticsearch kibana quest-kibana-setup quest-backfill nginx quest-platform-init quest-git quest-reconcile quest-bot quest-synth quest-service
+    systemctl enable elasticsearch kibana quest-ingest-setup quest-kibana-setup quest-backfill nginx quest-platform-init quest-git quest-reconcile quest-bot quest-synth quest-service
 USER laborant
 ENV HOME=/home/laborant

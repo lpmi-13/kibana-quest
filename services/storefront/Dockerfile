@@ -13,6 +13,9 @@ RUN npm test
 FROM node:26.13.0-alpine AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
+ARG BAD_RELEASE=0
+ARG BAD_PATH=/checkout
+ENV BAD_RELEASE=${BAD_RELEASE} BAD_PATH=${BAD_PATH}
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /src/dist ./dist

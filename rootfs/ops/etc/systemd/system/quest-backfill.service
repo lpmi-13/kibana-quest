@@ -1,7 +1,7 @@
 [Unit]
 Description=Seed two hours of normal shop logs
-Wants=elasticsearch.service
-After=elasticsearch.service
+Requires=quest-ingest-setup.service
+After=quest-ingest-setup.service
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/python3 /opt/quest/kibana/backfill.py

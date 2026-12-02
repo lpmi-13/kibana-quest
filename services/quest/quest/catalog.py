@@ -22,6 +22,7 @@ class Incident:
     path: str
     seed: int
     intensity: int = 0
+    service: str = ""
 
     def private(self):
         return asdict(self)
@@ -53,7 +54,7 @@ class Incident:
                 "discover": f"/app/discover#/?_a=(query:(language:kuery,query:'service.name:edge and client.application.name:{self.value}'))",
             }
         return {
-            "cause": "One new service version broke a checkout path.",
+            "cause": f"A new {self.service} version broke {self.path}.",
             "value": self.value,
             "fix": "Revert the commit for that service and keep the healthy release.",
             "guide": [*GUIDE_WAY_IN, *GUIDE_RELEASE],
@@ -72,5 +73,8 @@ def choose(seed: int, kind: str | None = None):
                         rng.choice(("/orders/export", "/orders/report")), seed,
                         rng.choice((16, 20, 24)))
     if kind == "release":
-        return Incident(kind, "orders", "catalog", "/orders", seed, rng.choice((1, 2)))
+        service = rng.choice(("orders", "storefront"))
+        path = "/orders" if service == "orders" else rng.choice(("/checkout", "/cart/checkout"))
+        decoy = rng.choice(("catalog", "fulfilment"))
+        return Incident(kind, service, decoy, path, seed, rng.choice((1, 2)), service)
     raise ValueError(kind)

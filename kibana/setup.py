@@ -45,6 +45,8 @@ def rule(identifier, name, filter_query, threshold):
     except HTTPError as exc:
         if exc.code != 409:
             raise
+        # A conflicting id is safe only if the rule is present in this Space.
+        request("/api/alerting/rule/" + identifier)
 
 
 def main():
@@ -57,7 +59,7 @@ def main():
     import_objects()
     rule("quest-checkout-errors", "Checkout requests failing", {
         "bool": {"filter": [{"term": {"service.name.keyword": "edge"}},
-                            {"term": {"url.path.keyword": "/orders"}},
+                            {"terms": {"url.path.keyword": ["/orders", "/checkout", "/cart/checkout"]}},
                             {"range": {"http.response.status_code": {"gte": 500}}}]}
     }, 2)
     rule("quest-product-errors", "Product pages failing", {
@@ -65,6 +67,16 @@ def main():
                             {"term": {"url.path.keyword": "/products"}},
                             {"range": {"http.response.status_code": {"gte": 500}}}]}
     }, 2)
+    rule("quest-partner-rejections", "Partner requests rejected", {
+        "bool": {"filter": [{"term": {"service.name.keyword": "edge"}},
+                            {"term": {"client.application.name.keyword": "large-partner"}},
+                            {"range": {"http.response.status_code": {"gte": 400, "lt": 500}}}]}
+    }, 20)
+    rule("quest-missing-pages", "Missing pages requested", {
+        "bool": {"filter": [{"term": {"service.name.keyword": "edge"}},
+                            {"term": {"url.path.keyword": "/not-found"}},
+                            {"term": {"http.response.status_code": 404}}]}
+    }, 3)
 
 
 if __name__ == "__main__":

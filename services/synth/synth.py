@@ -36,6 +36,10 @@ def judge_products(status, body):
         return False
 
 
+def judge_checkout(status, body):
+    return status == 200 and b"<h1>Checkout</h1>" in body
+
+
 def judge_order(status, body):
     if status != 201:
         return False
@@ -86,7 +90,8 @@ async def costly_export_requests(session, base_url, attack, worker_id):
 
 # What each path answers once the shop is up. A GET reaches the orders service and is refused,
 # which shows the service is there without placing an order.
-OPEN_SHOP = {"/": 200, "/products": 200, "/orders": 405}
+OPEN_SHOP = {"/": 200, "/products": 200, "/checkout": 200,
+             "/cart/checkout": 200, "/orders": 405}
 
 
 async def shop_is_open(session, base_url):
@@ -129,6 +134,11 @@ async def customer(session, base_url, endpoint, requests, latency, traffic, inte
                 async with session.get(f"{base_url}/products", headers=headers) as response:
                     status, body = response.status, await response.read()
                 ok = judge_products(status, body)
+            elif endpoint == "checkout":
+                path = rng.choice(("/checkout", "/cart/checkout"))
+                async with session.get(f"{base_url}{path}", headers=headers) as response:
+                    status, body = response.status, await response.read()
+                ok = judge_checkout(status, body)
             else:
                 order = {
                     "product_id": rng.randint(1, 8),
@@ -150,13 +160,29 @@ async def customer(session, base_url, endpoint, requests, latency, traffic, inte
 async def routine_rejections(session, base_url):
     """A busy partner's routine 4xx answers make the headline error panel worth inspecting."""
     while True:
-        try:
-            async with session.get(f"{base_url}/orders", headers={
-                "X-Client-Application": "large-partner", "X-Trace-Id": uuid.uuid4().hex}) as response:
-                await response.read()
-        except (aiohttp.ClientError, asyncio.TimeoutError):
-            pass
-        await asyncio.sleep(1)
+        for _ in range(45):
+            try:
+                async with session.get(f"{base_url}/orders", headers={
+                    "X-Client-Application": "large-partner", "X-Trace-Id": uuid.uuid4().hex}) as response:
+                    await response.read()
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                pass
+            await asyncio.sleep(1)
+        await asyncio.sleep(75)
+
+
+async def routine_missing_pages(session, base_url):
+    """Occasional stale links make a second routine alert fire and recover."""
+    while True:
+        for _ in range(8):
+            try:
+                async with session.get(f"{base_url}/not-found", headers={
+                    "X-Client-Application": "site-check", "X-Trace-Id": uuid.uuid4().hex}) as response:
+                    await response.read()
+            except (aiohttp.ClientError, asyncio.TimeoutError):
+                pass
+            await asyncio.sleep(1)
+        await asyncio.sleep(232)
 
 
 def main():
@@ -176,7 +202,7 @@ def main():
     traffic = Traffic()
     attack = Attack()
 
-    for endpoint in ("storefront", "products", "orders"):
+    for endpoint in ("storefront", "products", "checkout", "orders"):
         requests.labels(endpoint, "ok")
         requests.labels(endpoint, "error")
 
@@ -220,8 +246,8 @@ def main():
             await wait_for_shop(app["session"], base_url, marker)
             await asyncio.gather(*(
                 customer(app["session"], base_url, endpoint, requests, latency, traffic, interval)
-                for endpoint in ("storefront", "products", "orders")
-            ), routine_rejections(app["session"], base_url),
+                for endpoint in ("storefront", "products", "checkout", "orders")
+            ), routine_rejections(app["session"], base_url), routine_missing_pages(app["session"], base_url),
                 *(costly_export_requests(app["session"], base_url, attack, index) for index in range(24)))
 
         app["customers"] = asyncio.create_task(customers())
