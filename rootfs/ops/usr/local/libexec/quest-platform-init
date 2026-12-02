@@ -1,0 +1,37 @@
+#!/usr/bin/python3
+"""Create the private bare platform repo once, with a learner-visible first commit."""
+
+import subprocess
+from pathlib import Path
+
+ROOT = Path("/var/lib/quest")
+BARE = ROOT / "platform.git"
+SEED = ROOT / "seed"
+
+
+def run(*args, cwd=None):
+    subprocess.run(args, cwd=cwd, check=True)
+
+
+def main():
+    if BARE.exists():
+        return
+    ROOT.mkdir(parents=True, exist_ok=True)
+    run("git", "init", "--bare", str(BARE))
+    run("git", "init", "-b", "main", str(SEED))
+    run("cp", "-a", "/opt/quest/platform-template/.", str(SEED))
+    run("git", "config", "user.name", "Shop platform", cwd=SEED)
+    run("git", "config", "user.email", "platform@shop.invalid", cwd=SEED)
+    run("git", "add", ".", cwd=SEED)
+    run("git", "commit", "-m", "Healthy shop platform", cwd=SEED)
+    run("git", "remote", "add", "origin", str(BARE), cwd=SEED)
+    run("git", "push", "-u", "origin", "main", cwd=SEED)
+    run("git", "symbolic-ref", "HEAD", "refs/heads/main", cwd=BARE)
+    run("git", "config", "daemon.receivepack", "true", cwd=BARE)
+    hook = BARE / "hooks" / "post-receive"
+    hook.write_text("#!/bin/sh\ntouch /var/lib/quest/reconcile-now\n")
+    hook.chmod(0o755)
+
+
+if __name__ == "__main__":
+    main()

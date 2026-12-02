@@ -1,0 +1,14 @@
+[Unit]
+Description=Quest synthetic customers
+Wants=network-online.target nginx.service
+After=network-online.target nginx.service
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/quest/synth.py
+Environment=TARGET_URL=http://127.0.0.1
+Environment=METRICS_PORT=9201
+Environment=SHOP_OPENED_MARKER=/var/lib/quest/shop-opened
+Restart=always
+StateDirectory=quest
+[Install]
+WantedBy=multi-user.target

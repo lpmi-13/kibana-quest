@@ -1,0 +1,76 @@
+"""Private incident values. Public copy is built separately from these values."""
+
+import random
+from dataclasses import asdict, dataclass
+from datetime import datetime
+
+LOCK_APPS = ("reconcile-export", "admin-console", "stock-sync", "inventory-audit", "ops-console")
+ABUSIVE_CLIENTS = tuple(f"partner-{n:02d}" for n in range(1, 31))
+
+GUIDE_WAY_IN = ("Triage an alert you don't know", "Drill down from a dashboard spike")
+GUIDE_LOCK = ("A rare error in a busy service", "Find the log pattern that matters", "Find the incident window")
+GUIDE_CLIENT = ("An increase in rejected sign-ins", "Server errors after a release",
+                "Rank failing routes with ES|QL", "Inspect two panels that disagree")
+GUIDE_RELEASE = ("Failures after a change", "Server errors after a release", "Rank failing routes with ES|QL")
+
+
+@dataclass(frozen=True)
+class Incident:
+    kind: str
+    value: str
+    decoy: str
+    path: str
+    seed: int
+    intensity: int = 0
+
+    def private(self):
+        return asdict(self)
+
+    def page(self, started: datetime, now: datetime):
+        ago = max(0, round((now - started).total_seconds() / 60))
+        time = started.strftime("%H:%M")
+        if self.kind == "lock":
+            return f"Placing orders has timed out since {time} ({ago} minutes ago). Browsing still works."
+        if self.kind == "client":
+            return f"Checkout has been slow and some requests have failed since {time} ({ago} minutes ago)."
+        return f"Checkout requests have failed more than usual since {time} ({ago} minutes ago)."
+
+    def reveal(self, pid=None):
+        if self.kind == "lock":
+            return {
+                "cause": "A forgotten database session held a lock needed by order writes.",
+                "value": str(pid) if pid else self.value,
+                "fix": "End the blocking database session, then check that orders work again.",
+                "guide": [*GUIDE_WAY_IN, *GUIDE_LOCK],
+                "discover": "/app/discover#/?_a=(query:(language:kuery,query:'service.name:postgres'))",
+            }
+        if self.kind == "client":
+            return {
+                "cause": "One client sent too many costly requests to orders.",
+                "value": self.value,
+                "fix": "Block only that client through the platform repo.",
+                "guide": [*GUIDE_WAY_IN, *GUIDE_CLIENT],
+                "discover": f"/app/discover#/?_a=(query:(language:kuery,query:'service.name:edge and client.application.name:{self.value}'))",
+            }
+        return {
+            "cause": "One new service version broke a checkout path.",
+            "value": self.value,
+            "fix": "Revert the commit for that service and keep the healthy release.",
+            "guide": [*GUIDE_WAY_IN, *GUIDE_RELEASE],
+            "discover": "/app/discover#/?_a=(query:(language:kuery,query:'service.name:platform-reconciler'))",
+        }
+
+
+def choose(seed: int, kind: str | None = None):
+    rng = random.Random(seed)
+    kind = kind or rng.choice(("release", "client", "lock"))
+    if kind == "lock":
+        app, decoy = rng.sample(LOCK_APPS, 2)
+        return Incident(kind, app, decoy, rng.choice(("SHARE", "SHARE ROW EXCLUSIVE", "ACCESS EXCLUSIVE")), seed)
+    if kind == "client":
+        return Incident(kind, rng.choice(ABUSIVE_CLIENTS), "large-partner",
+                        rng.choice(("/orders/export", "/orders/report")), seed,
+                        rng.choice((16, 20, 24)))
+    if kind == "release":
+        return Incident(kind, "orders", "catalog", "/orders", seed, rng.choice((1, 2)))
+    raise ValueError(kind)

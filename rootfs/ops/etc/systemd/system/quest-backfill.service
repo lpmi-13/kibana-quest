@@ -1,0 +1,12 @@
+[Unit]
+Description=Seed two hours of normal shop logs
+Wants=elasticsearch.service
+After=elasticsearch.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/quest/kibana/backfill.py
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=600
+[Install]
+WantedBy=multi-user.target

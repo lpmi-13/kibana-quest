@@ -1,0 +1,35 @@
+upstream storefront { server app-01:30080; server app-02:30080; }
+upstream catalog { server app-01:30081; server app-02:30081; }
+upstream orders { server app-01:30082; server app-02:30082; }
+
+map $http_x_client_application $blocked_client {
+    default 0;
+    include /etc/nginx/blocked-clients.map;
+}
+map $status $shop_outcome {
+    default success;
+    ~^[45] failure;
+}
+
+log_format shop escape=json '{"@timestamp":"$time_iso8601","url.path":"$uri",'
+    '"http.request.method":"$request_method","status":$status,'
+    '"client.application.name":"$http_x_client_application","trace.id":"$http_x_trace_id","request_time":$request_time,'
+    '"message":"$request $status","service.version":"1.0.0"}';
+
+server {
+    listen 80 default_server;
+    access_log /var/log/nginx/shop.log shop;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_connect_timeout 1s;
+    proxy_read_timeout 5s;
+    proxy_next_upstream error timeout;
+    proxy_next_upstream_tries 2;
+
+    if ($blocked_client) { return 403; }
+    location = /metrics { return 404; }
+    location = /healthz { return 404; }
+    include /etc/nginx/quest-routes.conf;
+}

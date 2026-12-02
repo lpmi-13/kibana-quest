@@ -1,0 +1,17 @@
+[Unit]
+Description=Elasticsearch 9.5.2
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=simple
+User=elasticsearch
+Group=elasticsearch
+Environment=ES_JAVA_OPTS=-Xms512m -Xmx512m
+Environment=ES_PATH_CONF=/etc/elasticsearch
+WorkingDirectory=/opt/elasticsearch
+ExecStart=/opt/elasticsearch/bin/elasticsearch
+Restart=on-failure
+LimitNOFILE=65535
+TimeoutStartSec=300
+[Install]
+WantedBy=multi-user.target

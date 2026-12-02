@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+if [[ -e /home/laborant/platform/.git ]]; then exit 0; fi
+until git ls-remote git://ops-01/platform.git HEAD >/dev/null 2>&1; do sleep 2; done
+git clone git://ops-01/platform.git /home/laborant/platform
+chown -R laborant:laborant /home/laborant/platform
+su laborant -c 'git -C /home/laborant/platform config user.name "On call"'
+su laborant -c 'git -C /home/laborant/platform config user.email "oncall@shop.invalid"'

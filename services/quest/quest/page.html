@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Kibana Quest</title>
+  <style>
+    :root { color-scheme: dark; font: 18px/1.5 system-ui, sans-serif; background: #101723; color: #f2f4f8; }
+    body { max-width: 720px; margin: 8vh auto; padding: 0 1.5rem; }
+    h1 { font-size: 2rem; margin-bottom: .4rem; }
+    #clock { font-variant-numeric: tabular-nums; font-size: 3rem; font-weight: 700; }
+    .card { border: 1px solid #4d5c72; border-radius: 12px; padding: 1.5rem; margin: 1.2rem 0; background: #1b2839; }
+    button { background: #e8be58; border: 0; border-radius: 6px; padding: .7rem 1rem; font: inherit; cursor: pointer; }
+    a { color: #8ed5ff; }
+    li { margin: .4rem 0; }
+  </style>
+</head>
+<body>
+  <h1>Kibana Quest</h1>
+  <p id="status">Preparing your shift</p>
+  <div class="card">
+    <div id="clock" aria-live="off">30:00</div>
+    <p id="message">The shop is starting. This can take a few minutes.</p>
+  </div>
+  <button id="give-up" hidden>Give up</button>
+  <button id="restart" hidden>Fresh start</button>
+  <iframe id="warm-kibana" title="Kibana loading" src="/kibana/app/discover" hidden></iframe>
+  <section id="reveal" hidden class="card"><h2>What happened</h2><p id="cause"></p><p id="value"></p><p id="fix"></p><a id="discover">Open the logs in Kibana</a><h3>Guide scenarios</h3><ul id="guide"></ul></section>
+  <script>
+    const byId = (id) => document.getElementById(id);
+    const labels = {preparing: 'Preparing your shift', active: 'Customers affected', checking: 'Checking that the fix holds', resolved: 'Resolved', resolved_late: 'Resolved after 30 minutes', given_up: 'Given up', setup_failed: 'Preparation failed'};
+    async function update() {
+      try {
+        const response = await fetch('/state', {cache: 'no-store'});
+        const state = await response.json();
+        byId('status').textContent = labels[state.phase] || 'Preparing your shift';
+        byId('clock').textContent = `${String(Math.floor(state.remaining / 60)).padStart(2, '0')}:${String(state.remaining % 60).padStart(2, '0')}`;
+        byId('message').textContent = state.message || state.reason || 'The shop is starting. This can take a few minutes.';
+        byId('give-up').hidden = !['active', 'checking'].includes(state.phase);
+        byId('restart').hidden = state.phase !== 'setup_failed';
+        byId('reveal').hidden = !state.reveal;
+        if (state.reveal) {
+          byId('cause').textContent = state.reveal.cause;
+          byId('value').textContent = `Key value: ${state.reveal.value}`;
+          byId('fix').textContent = state.reveal.fix;
+          byId('discover').href = `/kibana${state.reveal.discover}`;
+          byId('guide').replaceChildren(...state.reveal.guide.map((name) => { const item = document.createElement('li'); item.textContent = name; return item; }));
+        }
+      } catch (_) { byId('status').textContent = 'Waiting for the shop'; }
+    }
+    byId('give-up').onclick = async () => { await fetch('/give-up', {method: 'POST'}); update(); };
+    byId('restart').onclick = async () => { await fetch('/restart', {method: 'POST'}); update(); };
+    update(); setInterval(update, 1000);
+  </script>
+</body>
+</html>

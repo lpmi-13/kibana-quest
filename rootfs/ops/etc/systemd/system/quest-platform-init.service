@@ -1,0 +1,10 @@
+[Unit]
+Description=Create Kibana Quest platform repository
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /usr/local/libexec/quest-platform-init
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

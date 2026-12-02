@@ -1,0 +1,2 @@
+# The lab network.
+host    orders          all             172.16.0.0/24           scram-sha-256

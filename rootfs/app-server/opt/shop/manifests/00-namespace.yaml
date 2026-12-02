@@ -1,0 +1,6 @@
+# kubectl applies a directory in name order, and the other files need this to exist first. That
+# puts the Secret in place before any pod asks for it, too.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: shop

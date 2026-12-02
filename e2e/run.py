@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Check a real debug playground, including a Git push and the lock repair."""
+
+import argparse
+import json
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "playground"))
+import render_manifest  # noqa: E402
+
+
+def command(args, stdin=None, timeout=120):
+    result = subprocess.run(args, input=stdin, text=True, capture_output=True, timeout=timeout)
+    if result.returncode:
+        raise RuntimeError(f"{' '.join(args[:5])}: {result.stderr[-500:] or result.stdout[-500:]}")
+    return result.stdout.strip()
+
+
+def on(session, machine, shell, timeout=120, user="root"):
+    return command(["labctl", "ssh", session, "--machine", machine, "--user", user, "--", "bash", "-s"],
+                   shell, timeout)
+
+
+def until(label, check, seconds=300):
+    end = time.monotonic() + seconds
+    last = None
+    while time.monotonic() < end:
+        try:
+            last = check()
+            if last:
+                return last
+        except (RuntimeError, ValueError, KeyError) as exc:
+            last = exc
+        time.sleep(3)
+    raise RuntimeError(f"{label} did not become ready: {last}")
+
+
+def start(tag, kind):
+    published = yaml.safe_load(render_manifest.MANIFEST.read_text())
+    digests = {}
+    targets = {row[0]: row[1] for row in render_manifest.VMS}
+    for machine in published["playground"]["machines"]:
+        image, _, digest = machine["drives"][0]["source"].partition("@")
+        if not digest or not image.endswith(":" + tag):
+            raise RuntimeError("publish this tag with pinned digests before starting a real-VM check")
+        digests[targets[machine["name"]]] = digest
+    manifest = render_manifest.build("kibana-quest-e2e", tag, digests, debug=True, kind=kind)
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
+        yaml.safe_dump(manifest, file, sort_keys=False)
+        file.flush()
+        output = command(["labctl", "playground", "start", "flexbox", "-f", file.name,
+                          "--title", "kibana-quest-e2e", "--quiet", "--safety-disclaimer-consent"], timeout=900)
+    return output.split()[-1]
+
+
+def checks(session, repair):
+    for machine, unit in (("app-01", "k3s"), ("app-02", "k3s-agent"),
+                          ("data-01", "postgresql@18-main"), ("ops-01", "elasticsearch"),
+                          ("ops-01", "kibana"), ("ops-01", "quest-service")):
+        until(f"{machine} {unit}", lambda m=machine, u=unit: on(session, m, f"systemctl is-active {u}") == "active")
+    until("both app nodes", lambda: "app-02" in on(session, "desk-01", "kubectl --kubeconfig=/home/laborant/.kube/config get nodes", user="laborant"))
+    until("live edge logs", lambda: int(on(session, "ops-01",
+          "curl -fsS 'http://127.0.0.1:9200/shop-logs/_count?q=service.name:edge' | jq -r .count")) > 100)
+    until("dashboard", lambda: "Shop overview" in on(session, "ops-01",
+          "curl -fsS -H 'kbn-xsrf: quest-e2e' http://127.0.0.1:5601/kibana/api/saved_objects/dashboard/shop-overview"))
+
+    # A push from the learner workstation must reach the load balancer and survive reconciliation.
+    on(session, "desk-01", """set -e
+cd /home/laborant/platform
+git pull --ff-only
+printf 'quest-e2e-client\\n' >> edge/blocked-clients.txt
+git add edge/blocked-clients.txt
+git -c user.name='Quest test' -c user.email='test@shop.invalid' commit -m 'Test one client block'
+git push
+""", user="laborant")
+    until("client block", lambda: on(session, "ops-01",
+          "curl -s -o /dev/null -w '%{http_code}' -H 'X-Client-Application: quest-e2e-client' http://127.0.0.1/products") == "403", 90)
+    on(session, "desk-01", """set -e
+cd /home/laborant/platform
+git -c user.name='Quest test' -c user.email='test@shop.invalid' revert --no-edit HEAD
+git push
+""", user="laborant")
+    until("client unblock", lambda: on(session, "ops-01",
+          "curl -s -o /dev/null -w '%{http_code}' -H 'X-Client-Application: quest-e2e-client' http://127.0.0.1/products") == "200", 90)
+
+    until("active page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "active", 600)
+    details = json.loads(on(session, "ops-01", "cat /var/lib/quest/run.json"))
+    if repair == "auto" and details["incident"]["kind"] == "lock":
+        # The private e2e session can read ops state. Learners get the pid through Kibana logs.
+        pid = details["blocker_pid"]
+        on(session, "desk-01", f"PGHOST=data-01 PGDATABASE=orders PGUSER=ops_db psql -Atc 'SELECT pg_terminate_backend({pid})'", user="laborant")
+        until("resolved page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "resolved", 600)
+    elif repair == "auto" and details["incident"]["kind"] == "client":
+        client = details["incident"]["value"]
+        on(session, "desk-01", f"""set -e
+cd /home/laborant/platform
+git pull --ff-only
+printf '%s\\n' '{client}' >> edge/blocked-clients.txt
+git add edge/blocked-clients.txt
+git -c user.name='Quest test' -c user.email='test@shop.invalid' commit -m 'Block affected client'
+git push
+""", user="laborant")
+        until("resolved page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "resolved", 600)
+    elif repair == "wrong":
+        kind = details["incident"]["kind"]
+        if kind == "lock":
+            on(session, "desk-01", """set -e
+pid=$(PGHOST=data-01 PGDATABASE=orders PGUSER=ops_db psql -Atc "SELECT pid FROM pg_stat_activity WHERE application_name = 'backup-worker' ORDER BY backend_start DESC LIMIT 1")
+PGHOST=data-01 PGDATABASE=orders PGUSER=ops_db psql -Atc "SELECT pg_terminate_backend($pid)"
+""", user="laborant")
+        elif kind == "client":
+            on(session, "desk-01", """set -e
+cd /home/laborant/platform
+git pull --ff-only
+printf '%s\\n' 'large-partner' >> edge/blocked-clients.txt
+git add edge/blocked-clients.txt
+git commit -m 'Block large partner'
+git push
+""", user="laborant")
+        elif kind == "release":
+            bad_commit = details["incident"]["value"]
+            on(session, "desk-01", f"""set -e
+cd /home/laborant/platform
+git pull --ff-only
+catalog_commit=$(git log -1 --format=%H --grep='Update catalog release')
+git revert --no-edit {bad_commit}
+git revert --no-edit "$catalog_commit"
+git push
+""", user="laborant")
+        time.sleep(150)
+        phase = json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"]
+        if phase in {"resolved", "resolved_late"}:
+            raise RuntimeError(f"wrong {kind} fix was accepted")
+    elif repair == "auto" and details["incident"]["kind"] == "release":
+        bad_commit = details["incident"]["value"]
+        on(session, "desk-01", f"""set -e
+cd /home/laborant/platform
+git pull --ff-only
+git revert --no-edit {bad_commit}
+git push
+""", user="laborant")
+        until("resolved page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "resolved", 600)
+    print("real-VM checks passed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--session", help="reuse an existing debug session")
+    parser.add_argument("--tag", help="start a new debug session from a published tag")
+    parser.add_argument("--kind", choices=["lock", "client", "release"], default="lock")
+    parser.add_argument("--repair", choices=["auto", "wrong", "none"], default="auto")
+    parser.add_argument("--keep", action="store_true")
+    args = parser.parse_args()
+    if not args.session and not args.tag:
+        parser.error("pass --session or --tag")
+    session = args.session or start(args.tag, args.kind)
+    print(f"checking {session}", flush=True)
+    try:
+        checks(session, args.repair)
+    finally:
+        if not args.session and not args.keep:
+            command(["labctl", "playground", "destroy", session], timeout=120)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,193 @@
+"""Independent recovery checks. Missing evidence never passes."""
+
+import asyncio
+import json
+import re
+import subprocess
+import uuid
+from dataclasses import dataclass
+
+import aiohttp
+import psycopg
+
+
+@dataclass(frozen=True)
+class Check:
+    name: str
+    state: str
+
+
+@dataclass(frozen=True)
+class Report:
+    checks: tuple[Check, ...]
+
+    @property
+    def recovered(self):
+        return bool(self.checks) and all(check.state == "pass" for check in self.checks)
+
+
+class Evaluator:
+    def __init__(self, db_password: str, edge="http://127.0.0.1", es="http://127.0.0.1:9200"):
+        self.db_password = db_password
+        self.edge = edge
+        self.es = es
+        self.backup_pid = None
+        self.abusive_client = None
+        self.release = False
+        self.last_synth = None
+
+    async def request(self, session, method, path, **kwargs):
+        headers = {"X-Trace-Id": uuid.uuid4().hex, **kwargs.pop("headers", {})}
+        try:
+            async with session.request(method, self.edge + path, timeout=aiohttp.ClientTimeout(total=4),
+                                       headers=headers, **kwargs) as response:
+                return response.status, await response.read()
+        except (aiohttp.ClientError, asyncio.TimeoutError):
+            return None, b""
+
+    async def impact(self, session):
+        browse, order = await asyncio.gather(
+            self.request(session, "GET", "/products"),
+            self.request(session, "POST", "/orders", json={
+                "product_id": 1, "quantity": 1, "client_ref": f"confirm-{uuid.uuid4().hex}"}),
+        )
+        try:
+            products = json.loads(browse[1])
+        except (ValueError, TypeError):
+            products = None
+        return browse[0] == 200 and isinstance(products, list) and bool(products) and order[0] != 201
+
+    async def _slo(self, session):
+        query = {
+            "size": 0,
+            "query": {"bool": {"filter": [
+                {"term": {"service.name": "edge"}},
+                {"range": {"@timestamp": {"gte": "now-1m"}}},
+            ]}},
+            "aggs": {"failures": {"filter": {"range": {"http.response.status_code": {"gte": 500}}}}},
+            "track_total_hits": True,
+        }
+        try:
+            async with session.post(self.es + "/shop-logs/_search", json=query,
+                                    timeout=aiohttp.ClientTimeout(total=4)) as response:
+                if response.status != 200:
+                    return Check("customer SLO", "unknown")
+                body = await response.json()
+                total = body["hits"]["total"]["value"]
+                failed = body["aggregations"]["failures"]["doc_count"]
+                if total < 30:
+                    return Check("customer SLO", "unknown")
+                return Check("customer SLO", "pass" if failed / total <= 0.01 else "fail")
+        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, ValueError):
+            return Check("customer SLO", "unknown")
+
+    async def _database(self, client_ref, order_id):
+        if order_id is None:
+            checks = [Check("order stored", "unknown"), Check("order finished", "unknown")]
+            if self.backup_pid is not None:
+                checks.append(Check("backup session", "unknown"))
+            return tuple(checks)
+        try:
+            async with await psycopg.AsyncConnection.connect(
+                host="data-01", dbname="orders", user="evaluator_ro", password=self.db_password,
+                connect_timeout=3, application_name="quest-evaluator", autocommit=True,
+            ) as conn:
+                row = await (await conn.execute("SELECT id, status FROM orders WHERE client_ref = %s", (client_ref,))).fetchone()
+                stored = Check("order stored", "pass" if row and row[0] == order_id else "fail")
+                if row and row[0] == order_id:
+                    for _ in range(10):
+                        if row[1] == "fulfilled":
+                            break
+                        await asyncio.sleep(0.5)
+                        row = await (await conn.execute("SELECT id, status FROM orders WHERE id = %s", (order_id,))).fetchone()
+                finished = Check("order finished", "pass" if row and row[1] == "fulfilled" else "fail")
+                checks = [stored, finished]
+                if self.backup_pid is not None:
+                    alive = await (await conn.execute("SELECT 1 FROM pg_stat_activity WHERE pid = %s", (self.backup_pid,))).fetchone()
+                    checks.append(Check("backup session", "pass" if alive else "fail"))
+                return tuple(checks)
+        except (psycopg.Error, asyncio.TimeoutError):
+            checks = [Check("order stored", "unknown"), Check("order finished", "unknown")]
+            if self.backup_pid is not None:
+                checks.append(Check("backup session", "unknown"))
+            return tuple(checks)
+
+    async def _client_side_effects(self, session):
+        if self.abusive_client is None:
+            return ()
+        blocked, partner = await asyncio.gather(
+            self.request(session, "GET", "/products", headers={"X-Client-Application": self.abusive_client}),
+            self.request(session, "GET", "/products", headers={"X-Client-Application": "large-partner"}),
+        )
+        return (Check("abusive client blocked", "pass" if blocked[0] == 403 else "fail" if blocked[0] else "unknown"),
+                Check("large partner works", "pass" if partner[0] == 200 else "fail" if partner[0] else "unknown"))
+
+    async def _shop_versions(self):
+        def read_images():
+            return subprocess.run(
+                ["kubectl", "get", "deployment", "orders", "catalog", "storefront", "fulfilment",
+                 "-n", "shop", "-o", "json"], capture_output=True, text=True, timeout=5, check=True).stdout
+        try:
+            document = json.loads(await asyncio.to_thread(read_images))
+            images = {item["metadata"]["name"]: item["spec"]["template"]["spec"]["containers"][0]["image"]
+                      for item in document["items"]}
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
+            return (Check("service versions", "unknown"),)
+        expected = {"orders": "1.0.0", "catalog": "1.1.0" if self.release else "1.0.0",
+                    "storefront": "1.0.0", "fulfilment": "1.0.0"}
+        return tuple(Check(f"{service} version", "pass" if images.get(service) ==
+                           f"registry.northwind.internal/{service}:{version}" else "fail")
+                     for service, version in expected.items())
+
+    async def _synthetic_activity(self, session):
+        try:
+            async with session.get("http://127.0.0.1:9201/metrics", timeout=aiohttp.ClientTimeout(total=3)) as response:
+                if response.status != 200:
+                    return Check("synthetic customers", "unknown")
+                metrics = await response.text()
+            counts = {}
+            for endpoint, outcome, value in re.findall(
+                r'synth_requests_total\{endpoint="([^"]+)",outcome="([^"]+)"\} ([0-9.]+)', metrics):
+                counts[(endpoint, outcome)] = float(value)
+            needed = {(endpoint, "ok") for endpoint in ("storefront", "products", "orders")}
+            if not needed <= set(counts):
+                return Check("synthetic customers", "unknown")
+            previous, self.last_synth = self.last_synth, counts
+            if previous is None:
+                return Check("synthetic customers", "unknown")
+            working = all(counts[key] > previous.get(key, -1) for key in needed)
+            return Check("synthetic customers", "pass" if working else "fail")
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError):
+            return Check("synthetic customers", "unknown")
+
+    async def evaluate(self, session):
+        client_ref = f"evaluator-{uuid.uuid4().hex}"
+        storefront, products, order = await asyncio.gather(
+            self.request(session, "GET", "/"),
+            self.request(session, "GET", "/products"),
+            self.request(session, "POST", "/orders", json={
+                "product_id": 1, "quantity": 1, "client_ref": client_ref}),
+        )
+        checks = [
+            Check("storefront", "pass" if storefront[0] == 200 and b"<h1>" in storefront[1] else "fail"),
+            Check("catalog", "pass" if products[0] == 200 and products[1].startswith(b"[") else "fail"),
+        ]
+        order_id = None
+        if order[0] == 201:
+            try:
+                body = json.loads(order[1])
+                if body.get("client_ref") == client_ref and isinstance(body.get("order_id"), int):
+                    order_id = body["order_id"]
+            except (ValueError, AttributeError):
+                pass
+        checks.append(Check("order placed", "pass" if order_id is not None else "fail" if order[0] else "unknown"))
+        database, slo, side_effects, versions, synthetics = await asyncio.gather(
+            self._database(client_ref, order_id), self._slo(session),
+            self._client_side_effects(session), self._shop_versions(),
+            self._synthetic_activity(session))
+        checks.extend(database)
+        checks.append(slo)
+        checks.extend(side_effects)
+        checks.extend(versions)
+        checks.append(synthetics)
+        return Report(tuple(checks))

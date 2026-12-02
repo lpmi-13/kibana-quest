@@ -1,0 +1,91 @@
+#!/usr/bin/python3
+"""Apply platform commits to k3s and the edge, then repeat every 30 seconds."""
+
+import re
+import subprocess
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+WORK = Path("/var/lib/quest/reconcile")
+BARE = "/var/lib/quest/platform.git"
+ROUTES = Path("/etc/nginx/quest-routes.conf")
+BLOCKS = Path("/etc/nginx/blocked-clients.map")
+LOG = Path("/var/log/quest/reconcile.log")
+TRIGGER = Path("/var/lib/quest/reconcile-now")
+
+
+def run(*args, cwd=None):
+    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def record(commit, result):
+    LOG.parent.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a") as output:
+        output.write(f"{datetime.now(timezone.utc).isoformat()} commit={commit} {result}\n")
+
+
+def refresh_checkout():
+    if not (WORK / ".git").exists():
+        run("git", "clone", BARE, str(WORK))
+    else:
+        run("git", "fetch", "origin", "main", cwd=WORK)
+        run("git", "reset", "--hard", "origin/main", cwd=WORK)
+    return run("git", "rev-parse", "HEAD", cwd=WORK)
+
+
+def desired_map(text):
+    clients = []
+    for raw in text.splitlines():
+        client = raw.strip()
+        if not client or client.startswith("#"):
+            continue
+        if not re.fullmatch(r"[A-Za-z0-9_-]+", client):
+            raise ValueError(f"invalid client name: {client}")
+        clients.append(client)
+    return "".join(f"{client} 1;\n" for client in sorted(set(clients)))
+
+
+def apply_edge():
+    new_routes = (WORK / "edge/routes.conf").read_text()
+    new_blocks = desired_map((WORK / "edge/blocked-clients.txt").read_text())
+    old_routes, old_blocks = ROUTES.read_text(), BLOCKS.read_text()
+    ROUTES.write_text(new_routes)
+    BLOCKS.write_text(new_blocks)
+    try:
+        run("nginx", "-t")
+        run("systemctl", "reload", "nginx")
+    except subprocess.CalledProcessError:
+        ROUTES.write_text(old_routes)
+        BLOCKS.write_text(old_blocks)
+        raise
+
+
+def cycle():
+    commit = refresh_checkout()
+    try:
+        run("kubectl", "apply", "-R", "-f", str(WORK / "apps"))
+        apply_edge()
+        record(commit, "applied apps and edge")
+    except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+        record(commit, f"apply failed: {exc}")
+
+
+def main():
+    next_periodic = 0.0
+    last_trigger = 0
+    while True:
+        trigger = TRIGGER.stat().st_mtime_ns if TRIGGER.exists() else 0
+        now = time.monotonic()
+        if now >= next_periodic or trigger > last_trigger:
+            last_trigger = trigger
+            try:
+                cycle()
+            except (OSError, subprocess.CalledProcessError) as exc:
+                record("unknown", f"checkout failed: {exc}")
+            next_periodic = time.monotonic() + 30
+        time.sleep(1)
+
+
+if __name__ == "__main__":
+    main()

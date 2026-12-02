@@ -1,0 +1,47 @@
+# Kibana Quest
+
+Kibana Quest is a one-player iximiuz Labs incident playground. A small shop is already running when the session opens. The Incident tab names a customer problem and starts a 30-minute repair clock. Kibana holds the evidence. The learner makes a repair from the workstation with git or psql. An evaluator on the private operations VM checks customer journeys and side effects.
+
+The design and shared contract are in `../plan-docs/KIBANA_QUEST.md`. This repository is self-contained at build and run time. Shop code and the Lens generator were copied into this directory from Break Team and ELK-Guide, then adapted here.
+
+For the current implementation state, outstanding work and handoff notes, read the [local ledger](LEDGER.md). It copies the Quest rows from the original plan and records evidence separately from the shared ledger's status.
+
+## Current scope
+
+The local implementation includes five VM images, the shop, synthetic customers, Elasticsearch and Kibana 9.5.2, log backfill and shipping, a Lens dashboard and alert rules, a platform Git server and reconciler, runbooks, an incident page, a private clock and evaluator, and three first-slice fault paths. The release fault currently affects orders, with a healthy catalog release as a decoy. The client and lock faults draw a fresh client name or database application name.
+
+The real-VM checks and publication gates are outstanding. [Spike results](docs/spike-results.md) separates measured local results from checks that still need a playground. No playground URL exists yet. Slice 2 traces and incidents are not implemented.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `services/` | Shop, synthetic customers and private incident service |
+| `platform/` | Initial learner Git repo for app and edge desired state |
+| `rootfs/` | Five VM image targets and systemd services |
+| `kibana/` | Generated saved objects, backfill and alert setup |
+| `runbooks/` | Short repair procedures copied to the workstation |
+| `playground/` | Manifest renderer and manual publish script |
+| `e2e/` | Real-VM harness for a published debug build |
+
+The learner reaches `desk-01` through the Terminal and IDE tabs. `app-01` and `app-02` run k3s, `data-01` runs PostgreSQL 18, and `ops-01` runs the edge, Elasticsearch, Kibana, customers, Git server, controller and evaluator. The last two VMs have `noSSH` in the public manifest.
+
+## Local checks
+
+```sh
+make test
+make service-tests
+make images TAG=dev
+```
+
+`make images` generates disposable credentials under ignored `rootfs/generated/`, builds the shop images, saves them into the cluster VM images, and builds all five rootfs images. The manual `playground/publish.sh` script pushes immutable tags and records digests. Publish only after a real-VM incident passes its intended and wrong-fix checks and the matching ELK-Guide release gate clears.
+
+The real-VM harness accepts a published tag or an existing debug session:
+
+```sh
+uv run --group dev python e2e/run.py --tag v1 --kind lock
+uv run --group dev python e2e/run.py --tag v1 --kind lock --repair wrong
+uv run --group dev python e2e/run.py --session <session-id> --repair auto
+```
+
+It checks VM services, Kibana content, log arrival, a Git push and edge update, then repairs the selected incident. A separate `--repair wrong` run checks that a plausible wrong fix does not resolve it. The debug build allows ops SSH so the harness can inspect the private seed. Public builds keep it closed.

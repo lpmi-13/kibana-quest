@@ -1,0 +1,16 @@
+[Unit]
+Description=Deploy the shop to the cluster at first boot
+Wants=k3s.service
+After=k3s.service
+ConditionPathExists=!/var/lib/shop/deployed
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=0
+ExecStart=/usr/local/libexec/shop-deploy
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

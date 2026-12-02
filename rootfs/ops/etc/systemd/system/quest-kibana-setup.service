@@ -1,0 +1,12 @@
+[Unit]
+Description=Create Kibana Quest saved objects and alerts
+Wants=kibana.service
+After=kibana.service
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/quest/kibana/setup.py
+Restart=on-failure
+RestartSec=5
+TimeoutStartSec=600
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,21 @@
+#!/bin/bash
+# Deploys the shop to the cluster at first boot, and never again.
+#
+# This is deliberately not the k3s auto-deploy directory. k3s re-applies those files whenever
+# it restarts, which would overwrite changes people have made to the cluster since.
+set -euo pipefail
+
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+marker=/var/lib/shop/deployed
+
+[[ -e "$marker" ]] && exit 0
+
+# Waiting for both nodes spreads the replicas from the start. Pods placed on the only node
+# available would stay there, since nothing moves a running pod.
+until kubectl wait --for=condition=Ready node/app-01 node/app-02 --timeout=15s >/dev/null 2>&1; do
+  sleep 2
+done
+
+kubectl apply -f /opt/shop/manifests/
+install -d "$(dirname "$marker")"
+touch "$marker"

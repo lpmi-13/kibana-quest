@@ -1,0 +1,284 @@
+# The Northwind Parts shop. Applied once, at first boot, by shop-deploy.
+# Its images are baked into the VMs, under a name no public registry can answer for.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: shop-settings
+  namespace: shop
+data:
+  DB_HOST: postgres
+  DB_PORT: "5432"
+  DB_NAME: orders
+  DB_USER: orders_app
+  DB_CONN_MAX_LIFETIME_MIN_SECONDS: "60"
+  DB_CONN_MAX_LIFETIME_MAX_SECONDS: "90"
+---
+# The database lives outside the cluster, on data-01.
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: shop
+spec:
+  ports:
+    - port: 5432
+      targetPort: 5432
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: postgres-data-01
+  namespace: shop
+  labels:
+    kubernetes.io/service-name: postgres
+addressType: IPv4
+ports:
+  - name: ""
+    port: 5432
+    protocol: TCP
+endpoints:
+  - addresses: ["172.16.0.12"]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storefront
+  namespace: shop
+  labels: {app: storefront}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: storefront}
+  template:
+    metadata:
+      labels: {app: storefront}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+    spec:
+      terminationGracePeriodSeconds: 15
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      # Keeps replicas on both nodes through rollouts: the skew is counted per revision, so old
+      # pods do not push new ones onto one node. A node that is down does not count.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels: {app: storefront}
+      containers:
+        - name: storefront
+          image: registry.northwind.internal/storefront:1.0.0
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: SERVICE_VERSION, value: "1.0.0"}
+          ports:
+            - {name: http, containerPort: 8000}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              sleep: {seconds: 2}
+          resources:
+            requests: {cpu: 10m, memory: 48Mi}
+            limits: {memory: 128Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: storefront
+  namespace: shop
+spec:
+  type: NodePort
+  selector: {app: storefront}
+  ports:
+    - {port: 8000, targetPort: http, nodePort: 30080}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog
+  namespace: shop
+  labels: {app: catalog}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: catalog}
+  template:
+    metadata:
+      labels: {app: catalog}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+    spec:
+      terminationGracePeriodSeconds: 15
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      # Keeps replicas on both nodes through rollouts: the skew is counted per revision, so old
+      # pods do not push new ones onto one node. A node that is down does not count.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels: {app: catalog}
+      containers:
+        - name: catalog
+          image: registry.northwind.internal/catalog:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 8000}
+          envFrom:
+            - configMapRef: {name: shop-settings}
+          env:
+            - {name: SERVICE_VERSION, value: "1.0.0"}
+            - name: DB_POOL_SIZE
+              value: "3"
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: orders-db, key: password}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              sleep: {seconds: 2}
+          resources:
+            requests: {cpu: 25m, memory: 64Mi}
+            limits: {memory: 160Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalog
+  namespace: shop
+spec:
+  type: NodePort
+  selector: {app: catalog}
+  ports:
+    - {port: 8000, targetPort: http, nodePort: 30081}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+  namespace: shop
+  labels: {app: orders}
+spec:
+  replicas: 3
+  selector:
+    matchLabels: {app: orders}
+  template:
+    metadata:
+      labels: {app: orders}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8000"
+    spec:
+      terminationGracePeriodSeconds: 15
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      # Keeps replicas on both nodes through rollouts: the skew is counted per revision, so old
+      # pods do not push new ones onto one node. A node that is down does not count.
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          nodeTaintsPolicy: Honor
+          matchLabelKeys: [pod-template-hash]
+          labelSelector:
+            matchLabels: {app: orders}
+      containers:
+        - name: orders
+          image: registry.northwind.internal/orders:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: http, containerPort: 8000}
+          envFrom:
+            - configMapRef: {name: shop-settings}
+          env:
+            - {name: SERVICE_VERSION, value: "1.0.0"}
+            - name: DB_POOL_SIZE
+              value: "2"
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: orders-db, key: password}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: http}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          lifecycle:
+            preStop:
+              sleep: {seconds: 2}
+          resources:
+            requests: {cpu: 25m, memory: 24Mi}
+            limits: {memory: 96Mi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders
+  namespace: shop
+spec:
+  type: NodePort
+  selector: {app: orders}
+  ports:
+    - {port: 8000, targetPort: http, nodePort: 30082}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fulfilment
+  namespace: shop
+  labels: {app: fulfilment}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: fulfilment}
+  template:
+    metadata:
+      labels: {app: fulfilment}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8001"
+    spec:
+      terminationGracePeriodSeconds: 15
+      securityContext: {runAsNonRoot: true, runAsUser: 10001}
+      containers:
+        - name: fulfilment
+          image: registry.northwind.internal/fulfilment:1.0.0
+          imagePullPolicy: IfNotPresent
+          ports:
+            - {name: metrics, containerPort: 8001}
+          envFrom:
+            - configMapRef: {name: shop-settings}
+          env:
+            - {name: SERVICE_VERSION, value: "1.0.0"}
+            - name: DB_PASSWORD
+              valueFrom:
+                secretKeyRef: {name: orders-db, key: password}
+          readinessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: {path: /healthz, port: metrics}
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests: {cpu: 10m, memory: 48Mi}
+            limits: {memory: 128Mi}
+---

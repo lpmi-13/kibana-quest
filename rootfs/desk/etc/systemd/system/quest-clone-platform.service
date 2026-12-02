@@ -1,0 +1,10 @@
+[Unit]
+Description=Clone the shop platform repository for the learner
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /usr/local/libexec/quest-clone-platform
+RemainAfterExit=yes
+[Install]
+WantedBy=multi-user.target

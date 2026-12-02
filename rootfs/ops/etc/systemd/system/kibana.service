@@ -1,0 +1,15 @@
+[Unit]
+Description=Kibana 9.5.2
+Wants=elasticsearch.service
+After=elasticsearch.service
+[Service]
+Type=simple
+User=kibana
+Group=kibana
+Environment=KBN_PATH_CONF=/etc/kibana
+Environment=NODE_OPTIONS=--max-old-space-size=1024
+ExecStart=/opt/kibana/bin/kibana
+Restart=on-failure
+TimeoutStartSec=300
+[Install]
+WantedBy=multi-user.target

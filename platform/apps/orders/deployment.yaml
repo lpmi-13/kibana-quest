@@ -1,0 +1,89 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: orders
+  namespace: shop
+  labels:
+    app: orders
+spec:
+  replicas: 3
+  selector:
+    matchLabels:
+      app: orders
+  template:
+    metadata:
+      labels:
+        app: orders
+      annotations:
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '8000'
+    spec:
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+        whenUnsatisfiable: DoNotSchedule
+        nodeTaintsPolicy: Honor
+        matchLabelKeys:
+        - pod-template-hash
+        labelSelector:
+          matchLabels:
+            app: orders
+      containers:
+      - name: orders
+        image: registry.northwind.internal/orders:1.0.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: http
+          containerPort: 8000
+        envFrom:
+        - configMapRef:
+            name: shop-settings
+        env:
+        - name: SERVICE_VERSION
+          value: 1.0.0
+        - name: DB_POOL_SIZE
+          value: '2'
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: orders-db
+              key: password
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: http
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        lifecycle:
+          preStop:
+            sleep:
+              seconds: 2
+        resources:
+          requests:
+            cpu: 25m
+            memory: 24Mi
+          limits:
+            memory: 96Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: orders
+  namespace: shop
+spec:
+  type: NodePort
+  selector:
+    app: orders
+  ports:
+  - port: 8000
+    targetPort: http
+    nodePort: 30082

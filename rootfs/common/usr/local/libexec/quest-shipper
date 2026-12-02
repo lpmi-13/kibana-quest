@@ -1,0 +1,126 @@
+#!/usr/bin/python3
+"""Small at-least-once shipper for the shop's edge, database and pod logs."""
+
+import glob
+import json
+import os
+import re
+import socket
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime, timezone
+from pathlib import Path
+
+STATE = Path("/var/lib/quest-shipper/offsets.json")
+ES = "http://ops-01:9200"
+CRI = re.compile(r"^(\S+) (stdout|stderr) [FP] (.*)$")
+POSTGRES = re.compile(r"^\S+ \S+(?: \S+)? \[(\d+)\].*?app=(\S+).*? (?:LOG|ERROR|WARNING|DETAIL):\s*(.*)$")
+PATHS = ("/var/log/nginx/shop.log", "/var/log/postgresql/postgresql-18-main.log",
+         "/var/log/quest/reconcile.log",
+         "/var/log/pods/shop_*/*/*.log")
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def parse(path, line):
+    if path.endswith("shop.log"):
+        try:
+            event = json.loads(line)
+            event["event.duration"] = round(float(event.pop("request_time", 0)) * 1_000_000_000)
+            event["http.response.status_code"] = int(event.pop("status"))
+            event["event.outcome"] = "failure" if event["http.response.status_code"] >= 400 else "success"
+            event["service.name"] = "edge"
+            return event
+        except (ValueError, TypeError, KeyError):
+            return None
+    match = CRI.match(line)
+    if match:
+        stamp, stream, message = match.groups()
+        service = Path(path).parts[-3].split("_")[1].split("-")[0]
+        try:
+            event = json.loads(message)
+            if not isinstance(event, dict):
+                event = {"message": message}
+        except ValueError:
+            event = {"message": message}
+        if "msg" in event and "message" not in event:
+            event["message"] = event.pop("msg")
+        if "level" in event and "log.level" not in event:
+            event["log.level"] = str(event.pop("level")).lower()
+        event.setdefault("service.name", service)
+        event.setdefault("@timestamp", stamp)
+        event.setdefault("log.level", "error" if stream == "stderr" else "info")
+        return event
+    if "postgresql" in path:
+        event = {"service.name": "postgres", "message": line, "@timestamp": now()}
+        match = POSTGRES.match(line)
+        if match:
+            event["process.pid"] = int(match.group(1))
+            event["client.application.name"] = match.group(2)
+        return event
+    if path.endswith("reconcile.log"):
+        return {"service.name": "platform-reconciler", "message": line, "@timestamp": now()}
+    return None
+
+
+def post(events):
+    lines = []
+    for event in events:
+        lines.append(json.dumps({"index": {"_index": "shop-logs"}}))
+        lines.append(json.dumps(event))
+    request = urllib.request.Request(
+        ES + "/_bulk", data=("\n".join(lines) + "\n").encode(),
+        headers={"Content-Type": "application/x-ndjson"}, method="POST")
+    with urllib.request.urlopen(request, timeout=10) as response:
+        body = json.load(response)
+        if body.get("errors"):
+            raise ValueError("Elasticsearch rejected some shop logs")
+
+
+def cycle(offsets):
+    changed = dict(offsets)
+    events = []
+    for pattern in PATHS:
+        for name in glob.glob(pattern):
+            try:
+                size = os.path.getsize(name)
+                start = offsets.get(name, 0)
+                if start > size:
+                    start = 0
+                with open(name, encoding="utf-8", errors="replace") as source:
+                    source.seek(start)
+                    for line in source:
+                        event = parse(name, line.strip())
+                        if event:
+                            event.setdefault("@timestamp", now())
+                            event.setdefault("host.name", socket.gethostname())
+                            event.setdefault("service.node.name", socket.gethostname())
+                            event.setdefault("log.level", "info")
+                            if event.get("http.response.status_code", 0) >= 500:
+                                event.setdefault("error.type", "UpstreamError")
+                            events.append(event)
+                    changed[name] = source.tell()
+            except FileNotFoundError:
+                continue
+    if events:
+        post(events)
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    STATE.write_text(json.dumps(changed))
+    return changed
+
+
+def main():
+    offsets = json.loads(STATE.read_text()) if STATE.exists() else {}
+    while True:
+        try:
+            offsets = cycle(offsets)
+        except (OSError, ValueError, urllib.error.URLError) as exc:
+            print(f"shipper waiting: {exc}", flush=True)
+        time.sleep(2)
+
+
+if __name__ == "__main__":
+    main()

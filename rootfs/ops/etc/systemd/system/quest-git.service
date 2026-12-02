@@ -1,0 +1,10 @@
+[Unit]
+Description=Platform Git server
+Requires=quest-platform-init.service
+After=quest-platform-init.service
+[Service]
+Type=simple
+ExecStart=/usr/bin/git daemon --reuseaddr --export-all --base-path=/var/lib/quest --enable=receive-pack --listen=0.0.0.0
+Restart=always
+[Install]
+WantedBy=multi-user.target

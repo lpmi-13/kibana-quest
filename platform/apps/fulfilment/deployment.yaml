@@ -1,0 +1,59 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fulfilment
+  namespace: shop
+  labels:
+    app: fulfilment
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: fulfilment
+  template:
+    metadata:
+      labels:
+        app: fulfilment
+      annotations:
+        prometheus.io/scrape: 'true'
+        prometheus.io/port: '8001'
+    spec:
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+      containers:
+      - name: fulfilment
+        image: registry.northwind.internal/fulfilment:1.0.0
+        imagePullPolicy: IfNotPresent
+        ports:
+        - name: metrics
+          containerPort: 8001
+        envFrom:
+        - configMapRef:
+            name: shop-settings
+        env:
+        - name: SERVICE_VERSION
+          value: 1.0.0
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: orders-db
+              key: password
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: metrics
+          periodSeconds: 5
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: metrics
+          initialDelaySeconds: 10
+          periodSeconds: 10
+        resources:
+          requests:
+            cpu: 10m
+            memory: 48Mi
+          limits:
+            memory: 128Mi

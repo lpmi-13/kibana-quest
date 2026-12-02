@@ -1,0 +1,11 @@
+[Unit]
+Description=Apply the platform repository to the shop
+Requires=quest-platform-init.service
+After=quest-platform-init.service
+[Service]
+Type=simple
+Environment=KUBECONFIG=/etc/quest/kubeconfig
+ExecStart=/usr/bin/python3 /usr/local/libexec/quest-reconcile
+Restart=always
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,13 @@
+[Unit]
+Description=Quest IDE for %i
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=simple
+User=%i
+WorkingDirectory=/home/%i
+ExecStart=/usr/bin/code-server --bind-addr 0.0.0.0:8443 --auth none --disable-telemetry --disable-update-check --disable-workspace-trust /home/%i
+Restart=always
+RestartSec=2
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,16 @@
+[Unit]
+Description=Kibana Quest incident service
+Requires=quest-backfill.service quest-platform-init.service
+Wants=network-online.target nginx.service kibana.service
+After=network-online.target nginx.service kibana.service quest-backfill.service quest-platform-init.service
+[Service]
+Type=simple
+EnvironmentFile=/etc/quest/ops.env
+EnvironmentFile=-/etc/quest/kind.env
+Environment=PYTHONPATH=/opt/quest
+Environment=KUBECONFIG=/etc/quest/kubeconfig
+ExecStart=/usr/bin/python3 -m quest.main
+Restart=always
+StateDirectory=quest
+[Install]
+WantedBy=multi-user.target

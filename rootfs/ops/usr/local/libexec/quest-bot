@@ -1,0 +1,51 @@
+#!/usr/bin/python3
+"""Make routine shop changes as a background platform teammate."""
+
+import fcntl
+import re
+import subprocess
+import time
+from pathlib import Path
+
+ROOT = Path("/var/lib/quest")
+REPO = ROOT / "bot"
+BARE = ROOT / "platform.git"
+
+
+def run(*args):
+    return subprocess.run(args, cwd=REPO, capture_output=True, text=True, check=True).stdout.strip()
+
+
+def commit_replica_change():
+    with (ROOT / "git.lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if not (REPO / ".git").exists():
+            subprocess.run(["git", "clone", str(BARE), str(REPO)], check=True, capture_output=True)
+            run("git", "config", "user.name", "Shop teammate")
+            run("git", "config", "user.email", "teammate@shop.invalid")
+        run("git", "fetch", "origin", "main")
+        run("git", "reset", "--hard", "origin/main")
+        path = REPO / "apps/storefront/deployment.yaml"
+        current = path.read_text()
+        old = re.search(r"(?m)^  replicas: ([23])$", current)
+        if old is None:
+            raise RuntimeError("storefront replica count is outside the routine range")
+        new = "3" if old.group(1) == "2" else "2"
+        path.write_text(current[:old.start(1)] + new + current[old.end(1):])
+        run("git", "add", "apps/storefront/deployment.yaml")
+        run("git", "commit", "-m", "Adjust storefront replicas")
+        run("git", "push", "origin", "main")
+
+
+def main():
+    time.sleep(90)
+    while True:
+        try:
+            commit_replica_change()
+        except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
+            print(f"routine change skipped: {exc}", flush=True)
+        time.sleep(180)
+
+
+if __name__ == "__main__":
+    main()
