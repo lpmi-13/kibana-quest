@@ -40,7 +40,7 @@ def text_files():
     parser.feed(path.read_text())
     yield path, " ".join(parser.parts)
     started = datetime(2026, 12, 2, 14, 2, tzinfo=timezone.utc)
-    for kind in ("release", "client", "lock", "deep_error"):
+    for kind in ("release", "client", "lock", "deep_error", "slow_query"):
         incident = choose(17, kind)
         reveal = incident.reveal(12345)
         yield Path(f"incident {kind}"), " ".join((

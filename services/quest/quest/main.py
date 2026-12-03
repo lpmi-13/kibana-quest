@@ -90,10 +90,10 @@ class Quest:
             await asyncio.sleep(3)
         return False
 
-    async def checkout_alert_active(self):
+    async def checkout_alert_active(self, identifier="quest-checkout-errors"):
         try:
             async with self.session.get(
-                "http://127.0.0.1:5601/kibana/api/alerting/rule/quest-checkout-errors",
+                f"http://127.0.0.1:5601/kibana/api/alerting/rule/{identifier}",
                 timeout=aiohttp.ClientTimeout(total=5),
             ) as response:
                 if response.status != 200:
@@ -201,13 +201,20 @@ class Quest:
         self.evaluator.deep_error = True
         self.save()
 
+    async def inject_slow_query(self):
+        async with await self.connect("ops_db", os.environ["QUEST_OPS_DB_PASSWORD"],
+                                      "checkout-index-maintenance") as conn:
+            await conn.execute(f"DROP INDEX CONCURRENTLY {self.incident.value}")
+        self.evaluator.slow_index = self.incident.value
+        self.save()
+
     async def prepare(self):
         if not await self.wait_for_shop():
             raise RuntimeError("The shop or Kibana did not become ready within eight minutes.")
         await asyncio.sleep(45)
         seed = secrets.randbits(64)
         kind = os.environ.get("QUEST_KIND") or None
-        if kind is not None and kind not in {"lock", "client", "release", "deep_error"}:
+        if kind is not None and kind not in {"lock", "client", "release", "deep_error", "slow_query"}:
             raise RuntimeError("Unknown incident kind")
         self.incident = choose(seed, kind)
         self.save()
@@ -217,12 +224,15 @@ class Quest:
             await self.inject_client()
         elif self.incident.kind == "release":
             await self.inject_release()
-        else:
+        elif self.incident.kind == "deep_error":
             await self.inject_deep_error()
+        else:
+            await self.inject_slow_query()
         for _ in range(24):
             if await self.evaluator.impact(self.session):
                 for _ in range(18):
-                    if await self.checkout_alert_active():
+                    alert = "quest-checkout-latency" if self.incident.kind == "slow_query" else "quest-checkout-errors"
+                    if await self.checkout_alert_active(alert):
                         self.started = datetime.now(timezone.utc)
                         self.clock.page(time.time())
                         self.save()
@@ -247,6 +257,8 @@ class Quest:
                     self.evaluator.release_decoy = self.incident.decoy
                 elif self.incident.kind == "deep_error":
                     self.evaluator.deep_error = True
+                elif self.incident.kind == "slow_query":
+                    self.evaluator.slow_index = self.incident.value
             while self.clock.phase in {"active", "checking"}:
                 report = await self.evaluator.evaluate(self.session)
                 self.clock.tick(time.time(), report.recovered)
@@ -288,6 +300,7 @@ class Quest:
         self.evaluator.abusive_client = None
         self.evaluator.release = False
         self.evaluator.deep_error = False
+        self.evaluator.slow_index = None
         self.clock = IncidentClock()
         self.incident = None
         self.started = None

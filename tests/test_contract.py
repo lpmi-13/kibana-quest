@@ -176,6 +176,35 @@ def test_deep_error_draws_the_bad_setting_and_keeps_it_out_of_the_page():
     assert "Correlate a trace with its logs" in chosen.reveal()["guide"]
 
 
+def test_slow_query_draws_an_index_and_keeps_it_out_of_the_page():
+    choices = [choose(seed, "slow_query") for seed in range(100)]
+    assert {choice.value for choice in choices} == {
+        "checkout_shipping_key", "checkout_tax_key", "checkout_risk_key"}
+    chosen = choices[0]
+    started = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+    assert chosen.value not in chosen.page(started, started)
+    assert chosen.value in chosen.reveal()["value"]
+    assert "Find a slow dependency in a trace" in chosen.reveal()["guide"]
+
+
+def test_slow_query_requires_customer_latency_on_both_checkout_paths():
+    evaluator = Evaluator("unused")
+    evaluator.slow_index = "checkout_shipping_key"
+    duration = {"/checkout": 0.3, "/cart/checkout": 0.3}
+
+    async def answer(_session, method, path, **_kwargs):
+        if path == "/products":
+            return 200, b'[{"id":1}]', 0.001
+        if path == "/orders" and method == "POST":
+            return 201, b'{"order_id":1}', 0.001
+        return 200, b"checkout", duration[path]
+
+    evaluator.request = answer
+    assert asyncio.run(evaluator.impact(None))
+    duration["/cart/checkout"] = 0.01
+    assert not asyncio.run(evaluator.impact(None))
+
+
 def test_synthetic_customers_start_a_trace_the_apm_ui_can_open():
     headers = trace_headers("partner-01")
     assert headers["X-Client-Application"] == "partner-01"

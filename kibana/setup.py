@@ -78,6 +78,22 @@ def checkout_slo_rule():
     })
 
 
+def checkout_latency_rule():
+    query = """FROM shop-logs
+| WHERE service.name.keyword == "edge" AND url.path.keyword IN ("/checkout", "/cart/checkout")
+| STATS total = COUNT(*), mean_ns = AVG(event.duration)
+| WHERE total >= 30 AND mean_ns > 150000000"""
+    install_rule("quest-checkout-latency", {
+        "name": "Checkout requests slow", "consumer": "stackAlerts", "rule_type_id": ".es-query",
+        "enabled": True, "schedule": {"interval": "10s"}, "actions": [],
+        "params": {
+            "searchType": "esqlQuery", "esqlQuery": {"esql": query}, "timeField": "@timestamp",
+            "timeWindowSize": 1, "timeWindowUnit": "m", "size": 0,
+            "thresholdComparator": ">", "threshold": [0], "aggType": "count", "groupBy": "all",
+        },
+    })
+
+
 def main():
     while True:
         try:
@@ -87,6 +103,7 @@ def main():
             time.sleep(2)
     import_objects()
     checkout_slo_rule()
+    checkout_latency_rule()
     rule("quest-product-errors", "Product pages failing", {
         "bool": {"filter": [{"term": {"service.name.keyword": "edge"}},
                             {"term": {"url.path.keyword": "/products"}},

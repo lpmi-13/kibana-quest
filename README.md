@@ -39,8 +39,8 @@ make images TAG=dev
 The real-VM harness accepts a published tag or an existing debug session:
 
 ```sh
-uv run --group dev python e2e/run.py --tag v3 --kind lock
-uv run --group dev python e2e/run.py --tag v3 --kind lock --repair wrong
+uv run --group dev python e2e/run.py --tag v4 --kind lock
+uv run --group dev python e2e/run.py --tag v4 --kind lock --repair wrong
 uv run --group dev python e2e/run.py --session <session-id> --repair auto
 ```
 

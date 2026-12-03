@@ -66,7 +66,7 @@ def build(name, tag, digests, debug=False, kind=None):
         },
     }
     if kind:
-        if not debug or kind not in {"lock", "client", "release", "deep_error"}:
+        if not debug or kind not in {"lock", "client", "release", "deep_error", "slow_query"}:
             raise ValueError("incident overrides are for debug sessions only")
         manifest["playground"]["startupFiles"] = [{
             "path": "/etc/quest/kind.env", "content": f"QUEST_KIND={kind}\n", "mode": "600",

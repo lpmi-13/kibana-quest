@@ -5,6 +5,7 @@ import logging
 import os
 import json
 import time
+import hashlib
 
 import psycopg
 from psycopg import sql
@@ -113,7 +114,29 @@ def build_app(pool, registry=None, provider=None):
                 span.record_exception(exc)
                 span.set_status(Status(StatusCode.ERROR, str(exc)))
                 raise
-        return web.json_response({"available": bool(row and row[0] > 0)})
+        available = bool(row and row[0] > 0)
+        for column, label in (("shipping_key", "shipping"),
+                              ("tax_key", "tax"), ("risk_key", "risk")):
+            token = (hashlib.md5(f"499999:{label}".encode()).hexdigest()
+                     + hashlib.md5(f"499999:{label}:tail".encode()).hexdigest())
+            lookup = sql.SQL(
+                "SELECT available FROM checkout_lookup WHERE lower({}) = lower(%s) LIMIT 1"
+            ).format(sql.Identifier(column))
+            with trace.get_tracer("catalog").start_as_current_span(
+                f"SELECT {label} checkout lookup", kind=SpanKind.CLIENT,
+                attributes={"db.system.name": "postgresql", "db.operation.name": "SELECT",
+                            "db.collection.name": "checkout_lookup"},
+            ) as span:
+                try:
+                    async with pool.connection() as conn:
+                        cursor = await conn.execute(lookup, (token,))
+                        match = await cursor.fetchone()
+                except psycopg.Error as exc:
+                    span.record_exception(exc)
+                    span.set_status(Status(StatusCode.ERROR, str(exc)))
+                    raise
+            available = available and bool(match and match[0])
+        return web.json_response({"available": available})
 
     async def healthz(_):
         # Process liveness only. A failing database does not change this answer.

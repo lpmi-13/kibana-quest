@@ -66,7 +66,7 @@ def checks(session, repair, started_at=None):
           "curl -fsS http://127.0.0.1:9200/_ingest/pipeline/quest-logs"))
     until("dashboard", lambda: "Shop overview" in on(session, "ops-01",
           "curl -fsS -H 'kbn-xsrf: quest-e2e' http://127.0.0.1:5601/kibana/api/saved_objects/dashboard/shop-overview"))
-    for rule_id in ("quest-checkout-errors", "quest-partner-rejections", "quest-missing-pages"):
+    for rule_id in ("quest-checkout-errors", "quest-checkout-latency", "quest-partner-rejections", "quest-missing-pages"):
         until(rule_id, lambda ident=rule_id: ident in on(session, "ops-01",
               f"curl -fsS http://127.0.0.1:5601/kibana/api/alerting/rule/{ident}"))
     until("active page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "active", 600)
@@ -143,6 +143,13 @@ git push
 kubectl --kubeconfig=/home/laborant/.kube/config -n shop rollout restart deployment/catalog
 kubectl --kubeconfig=/home/laborant/.kube/config -n shop rollout status deployment/catalog --timeout=90s
 """, user="laborant")
+        elif kind == "slow_query":
+            column = details["incident"]["fault"]
+            if column not in {"shipping_key", "tax_key", "risk_key"}:
+                raise RuntimeError("unexpected slow query column")
+            on(session, "desk-01",
+               f"PGHOST=data-01 PGDATABASE=orders PGUSER=ops_db psql -v ON_ERROR_STOP=1 -c 'CREATE INDEX CONCURRENTLY checkout_wrong_index ON checkout_lookup ({column})'",
+               user="laborant")
         time.sleep(150)
         phase = json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"]
         if phase in {"resolved", "resolved_late"}:
@@ -165,6 +172,19 @@ git revert --no-edit {bad_commit}
 git push
 """, user="laborant")
         until("resolved page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "resolved", 600)
+    elif repair == "auto" and details["incident"]["kind"] == "slow_query":
+        index = details["incident"]["value"]
+        column = details["incident"]["fault"]
+        if (index, column) not in {("checkout_shipping_key", "shipping_key"),
+                                  ("checkout_tax_key", "tax_key"), ("checkout_risk_key", "risk_key")}:
+            raise RuntimeError("unexpected slow query index")
+        on(session, "desk-01",
+           f"PGHOST=data-01 PGDATABASE=orders PGUSER=ops_db psql -v ON_ERROR_STOP=1 -c 'DROP INDEX CONCURRENTLY IF EXISTS checkout_wrong_index'",
+           user="laborant")
+        on(session, "desk-01",
+           f"PGHOST=data-01 PGDATABASE=orders PGUSER=ops_db psql -v ON_ERROR_STOP=1 -c 'CREATE INDEX CONCURRENTLY {index} ON checkout_lookup (lower({column}))'",
+           user="laborant", timeout=300)
+        until("resolved page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "resolved", 600)
     print("real-VM checks passed")
 
 
@@ -174,7 +194,7 @@ def main():
     parser.add_argument("--tag", help="start a new debug session from an uploaded image tag")
     parser.add_argument("--digest", action="append", default=[], metavar="TARGET=SHA256",
                         help="pin an uploaded debug image; pass one for each VM target")
-    parser.add_argument("--kind", choices=["lock", "client", "release", "deep_error"], default="lock")
+    parser.add_argument("--kind", choices=["lock", "client", "release", "deep_error", "slow_query"], default="lock")
     parser.add_argument("--repair", choices=["auto", "wrong", "none"], default="auto")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()

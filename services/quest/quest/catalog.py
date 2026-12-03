@@ -14,7 +14,13 @@ GUIDE_CLIENT = ("An increase in rejected sign-ins", "Server errors after a relea
 GUIDE_RELEASE = ("Failures after a change", "Server errors after a release",
                  "Rank failing routes with ES|QL", "Compare before and after a release")
 GUIDE_DEEP_ERROR = ("Find a slow dependency in a trace", "Correlate a trace with its logs")
+GUIDE_SLOW_QUERY = ("Find the log pattern that matters", "Find a slow dependency in a trace")
 BAD_STOCK_COLUMNS = ("available_stock", "stock_on_hand", "stock_left")
+SLOW_LOOKUPS = (
+    ("checkout_shipping_key", "shipping_key"),
+    ("checkout_tax_key", "tax_key"),
+    ("checkout_risk_key", "risk_key"),
+)
 
 
 @dataclass(frozen=True)
@@ -40,6 +46,8 @@ class Incident:
             return f"Checkout has been slow and some requests have failed since {time} ({ago} minutes ago)."
         if self.kind == "deep_error":
             return f"Checkout requests have failed since {time} ({ago} minutes ago). Browsing still works."
+        if self.kind == "slow_query":
+            return f"Checkout has been slow since {time} ({ago} minutes ago). Browsing still works."
         return f"Checkout requests have failed more than usual since {time} ({ago} minutes ago)."
 
     def reveal(self, pid=None):
@@ -67,6 +75,14 @@ class Incident:
                 "guide": [*GUIDE_WAY_IN, *GUIDE_DEEP_ERROR],
                 "discover": "/app/discover#/?_a=(query:(language:kuery,query:'service.name:catalog and error.type:UndefinedColumn'))",
             }
+        if self.kind == "slow_query":
+            return {
+                "cause": "An index used by a checkout lookup was removed.",
+                "value": self.value,
+                "fix": f"Add {self.value} on checkout_lookup (lower({self.fault})), then check checkout speed.",
+                "guide": [*GUIDE_WAY_IN, *GUIDE_SLOW_QUERY],
+                "discover": "/app/discover#/?_a=(query:(language:kuery,query:'service.name:postgres and message:*checkout_lookup*'))",
+            }
         return {
             "cause": f"A new {self.service} version broke {self.path}.",
             "value": self.value,
@@ -78,7 +94,7 @@ class Incident:
 
 def choose(seed: int, kind: str | None = None):
     rng = random.Random(seed)
-    kind = kind or rng.choice(("release", "client", "lock", "deep_error"))
+    kind = kind or rng.choice(("release", "client", "lock", "deep_error", "slow_query"))
     if kind == "lock":
         app, decoy = rng.sample(LOCK_APPS, 2)
         return Incident(kind, app, decoy, rng.choice(("SHARE", "SHARE ROW EXCLUSIVE", "ACCESS EXCLUSIVE")), seed)
@@ -94,4 +110,7 @@ def choose(seed: int, kind: str | None = None):
     if kind == "deep_error":
         return Incident(kind, "catalog", "", "/checkout", seed, service="catalog",
                         fault=rng.choice(BAD_STOCK_COLUMNS))
+    if kind == "slow_query":
+        name, column = rng.choice(SLOW_LOOKUPS)
+        return Incident(kind, name, "", "/checkout", seed, service="catalog", fault=column)
     raise ValueError(kind)

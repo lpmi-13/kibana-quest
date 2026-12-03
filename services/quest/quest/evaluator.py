@@ -4,6 +4,7 @@ import asyncio
 import json
 import re
 import subprocess
+import time
 import uuid
 from dataclasses import dataclass
 
@@ -36,16 +37,18 @@ class Evaluator:
         self.release = False
         self.release_decoy = "catalog"
         self.deep_error = False
+        self.slow_index = None
         self.last_synth = None
 
     async def request(self, session, method, path, **kwargs):
         headers = {"X-Trace-Id": uuid.uuid4().hex, **kwargs.pop("headers", {})}
+        started = time.monotonic()
         try:
             async with session.request(method, self.edge + path, timeout=aiohttp.ClientTimeout(total=4),
                                        headers=headers, **kwargs) as response:
-                return response.status, await response.read()
+                return response.status, await response.read(), time.monotonic() - started
         except (aiohttp.ClientError, asyncio.TimeoutError):
-            return None, b""
+            return None, b"", time.monotonic() - started
 
     async def impact(self, session):
         browse, checkout, cart_checkout, order = await asyncio.gather(
@@ -60,8 +63,9 @@ class Evaluator:
         except (ValueError, TypeError):
             products = None
         checkout_broken = checkout[0] != 200 or cart_checkout[0] != 200
-        return (browse[0] == 200 and isinstance(products, list) and bool(products)
-                and (order[0] != 201 or checkout_broken))
+        impacted = (checkout[2] > 0.15 and cart_checkout[2] > 0.15) if self.slow_index else (
+            order[0] != 201 or checkout_broken)
+        return browse[0] == 200 and isinstance(products, list) and bool(products) and impacted
 
     async def _slo(self, session):
         query = {
@@ -92,6 +96,54 @@ class Evaluator:
                 return Check("customer SLO", "pass" if failed / total <= 0.01 else "fail")
         except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, ValueError):
             return Check("customer SLO", "unknown")
+
+    async def _latency_slo(self, session):
+        if self.slow_index is None:
+            return ()
+        query = {
+            "size": 0,
+            "query": {"bool": {"filter": [
+                {"term": {"service.name.keyword": "edge"}},
+                {"terms": {"url.path.keyword": ["/checkout", "/cart/checkout"]}},
+                {"range": {"@timestamp": {"gte": "now-1m"}}},
+            ]}},
+            "aggs": {"mean_ns": {"avg": {"field": "event.duration"}}},
+            "track_total_hits": True,
+        }
+        try:
+            async with session.post(self.es + "/shop-logs/_search", json=query,
+                                    timeout=aiohttp.ClientTimeout(total=4)) as response:
+                if response.status != 200:
+                    return (Check("checkout latency", "unknown"),)
+                body = await response.json()
+            total = body["hits"]["total"]["value"]
+            mean = body["aggregations"]["mean_ns"]["value"]
+            if total < 30 or mean is None:
+                return (Check("checkout latency", "unknown"),)
+            return (Check("checkout latency", "pass" if mean <= 100_000_000 else "fail"),)
+        except (aiohttp.ClientError, asyncio.TimeoutError, KeyError, TypeError, ValueError):
+            return (Check("checkout latency", "unknown"),)
+
+    async def _slow_index_state(self):
+        if self.slow_index is None:
+            return ()
+        names = {"checkout_shipping_key", "checkout_tax_key", "checkout_risk_key"}
+        try:
+            async with await psycopg.AsyncConnection.connect(
+                host="data-01", dbname="orders", user="evaluator_ro", password=self.db_password,
+                connect_timeout=3, application_name="quest-evaluator", autocommit=True,
+            ) as conn:
+                cursor = await conn.execute(
+                    "SELECT idx.relname FROM pg_index link "
+                    "JOIN pg_class tab ON tab.oid = link.indrelid "
+                    "JOIN pg_namespace ns ON ns.oid = tab.relnamespace "
+                    "JOIN pg_class idx ON idx.oid = link.indexrelid "
+                    "WHERE ns.nspname = 'public' AND tab.relname = 'checkout_lookup' "
+                    "AND link.indisvalid AND link.indisready")
+                found = {row[0] for row in await cursor.fetchall()}
+            return (Check("checkout lookup indexes", "pass" if names <= found else "fail"),)
+        except (psycopg.Error, asyncio.TimeoutError):
+            return (Check("checkout lookup indexes", "unknown"),)
 
     async def _database(self, client_ref, order_id):
         if order_id is None:
@@ -218,12 +270,15 @@ class Evaluator:
             except (ValueError, AttributeError):
                 pass
         checks.append(Check("order placed", "pass" if order_id is not None else "fail" if order[0] else "unknown"))
-        database, slo, side_effects, versions, setting, synthetics = await asyncio.gather(
+        database, slo, latency, indexes, side_effects, versions, setting, synthetics = await asyncio.gather(
             self._database(client_ref, order_id), self._slo(session),
+            self._latency_slo(session), self._slow_index_state(),
             self._client_side_effects(session), self._shop_versions(), self._catalog_setting(),
             self._synthetic_activity(session))
         checks.extend(database)
         checks.append(slo)
+        checks.extend(latency)
+        checks.extend(indexes)
         checks.extend(side_effects)
         checks.extend(versions)
         checks.extend(setting)
