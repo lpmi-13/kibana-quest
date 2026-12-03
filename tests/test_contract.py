@@ -27,6 +27,7 @@ def module(path, name):
 manifest = module(ROOT / "playground/render_manifest.py", "render_manifest")
 saved_objects = module(ROOT / "tools/generate_saved_objects.py", "generate_saved_objects")
 backfill = module(ROOT / "kibana/backfill.py", "backfill")
+payment = module(ROOT / "services/payment/provider.py", "payment_provider")
 shipper_loader = SourceFileLoader("quest_shipper", str(ROOT / "rootfs/common/usr/local/libexec/quest-shipper"))
 shipper_spec = importlib.util.spec_from_loader("quest_shipper", shipper_loader)
 shipper = importlib.util.module_from_spec(shipper_spec)
@@ -203,6 +204,34 @@ def test_slow_query_requires_customer_latency_on_both_checkout_paths():
     assert asyncio.run(evaluator.impact(None))
     duration["/cart/checkout"] = 0.01
     assert not asyncio.run(evaluator.impact(None))
+
+
+def test_retry_incident_varies_region_and_delay_without_exposing_them_on_the_page():
+    choices = [choose(seed, "retries") for seed in range(100)]
+    assert {choice.value for choice in choices} == {"east", "west"}
+    assert {choice.intensity for choice in choices} == {250, 350, 450}
+    chosen = choices[0]
+    started = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+    assert chosen.value not in chosen.page(started, started)
+    assert chosen.decoy in chosen.reveal()["fix"]
+    assert "Find a slow dependency in a trace" in chosen.reveal()["guide"]
+
+
+def test_provider_retries_slow_region_and_fast_region_succeeds_first_try():
+    provider = payment.Provider()
+    provider.slow_region = "east"
+    provider.delay = 0
+
+    async def check():
+        statuses = []
+        for region, attempt in (("east", 1), ("east", 2), ("east", 3), ("west", 1)):
+            request = SimpleNamespace(match_info={"region": region},
+                                      headers={"X-Checkout-Attempt": str(attempt)})
+            statuses.append((await provider.authorize(request)).status)
+        return statuses
+
+    assert asyncio.run(check()) == [503, 503, 200, 200]
+    assert provider.counts == {"east": 3, "west": 1}
 
 
 def test_synthetic_customers_start_a_trace_the_apm_ui_can_open():

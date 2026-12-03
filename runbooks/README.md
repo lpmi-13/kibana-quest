@@ -1,6 +1,6 @@
 # Shop runbooks
 
-The edge sends browsing and checkout pages to storefront, product requests to catalog, and order requests to orders. Orders writes to PostgreSQL, and fulfilment marks placed orders as finished.
+The edge sends browsing and checkout pages to storefront, product requests to catalog, and order requests to orders. Storefront asks catalog and a two-region provider on `ops-01` about checkout availability. Orders writes to PostgreSQL, and fulfilment marks placed orders as finished.
 
 Use Kibana to find the affected service, client, or database session. These files describe how to make a repair. All runbooks are present for every incident.
 

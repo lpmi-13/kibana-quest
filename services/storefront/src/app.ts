@@ -11,7 +11,13 @@ const CHECKOUT = `<!doctype html>
 <body><h1>Checkout</h1><p>Review your order before placing it.</p></body></html>
 `;
 
-export function createApp(registry: Registry = new Registry(), catalogUrl = process.env.CATALOG_URL): Server {
+export function createApp(
+  registry: Registry = new Registry(),
+  catalogUrl = process.env.CATALOG_URL,
+  paymentUrl = process.env.PAYMENT_URL,
+  paymentRegion = process.env.PAYMENT_REGION ?? 'east',
+  paymentRetries = Number(process.env.PAYMENT_RETRIES ?? '3'),
+): Server {
   const requests = new Counter({
     name: 'http_requests_total',
     help: 'Requests served',
@@ -62,6 +68,67 @@ export function createApp(registry: Registry = new Registry(), catalogUrl = proc
     }
   };
 
+  const paymentAvailable = async (request: IncomingMessage): Promise<boolean> => {
+    if (!paymentUrl) return true;
+    if (!['east', 'west'].includes(paymentRegion) || !Number.isInteger(paymentRetries)
+        || paymentRetries < 1 || paymentRetries > 3) return false;
+    const parent = context.active();
+    for (let attempt = 1; attempt <= paymentRetries; attempt += 1) {
+      const span = trace.getTracer('storefront').startSpan(
+        `GET payment ${paymentRegion} availability`, {
+          kind: SpanKind.CLIENT,
+          attributes: {
+            'http.request.method': 'GET', 'url.path': `/${paymentRegion}/authorize`,
+            'server.address': 'checkout-provider', 'payment.region': paymentRegion,
+            'payment.attempt': attempt,
+          },
+        }, parent,
+      );
+      const headers: Record<string, string> = { 'X-Checkout-Attempt': String(attempt) };
+      propagation.inject(trace.setSpan(parent, span), headers);
+      const client = request.headers['x-client-application'];
+      if (typeof client === 'string') headers['X-Client-Application'] = client;
+      const started = process.hrtime.bigint();
+      let status = 0;
+      try {
+        const response = await fetch(`${paymentUrl}/${paymentRegion}/authorize`, {
+          headers, signal: AbortSignal.timeout(1500),
+        });
+        status = response.status;
+        span.setAttribute('http.response.status_code', response.status);
+        if (!response.ok) {
+          span.setStatus({ code: SpanStatusCode.ERROR, message: `provider returned ${response.status}` });
+          continue;
+        }
+        const body: unknown = await response.json();
+        if (typeof body === 'object' && body !== null && 'available' in body && body.available === true) {
+          return true;
+        }
+        span.setStatus({ code: SpanStatusCode.ERROR, message: 'provider had no availability' });
+      } catch (error) {
+        span.recordException(error instanceof Error ? error : String(error));
+        span.setStatus({ code: SpanStatusCode.ERROR });
+      } finally {
+        console.log(JSON.stringify({
+          'service.name': 'storefront',
+          'service.version': process.env.SERVICE_VERSION ?? '1.0.0',
+          'url.path': `/${paymentRegion}/authorize`,
+          'http.request.method': 'GET',
+          'http.response.status_code': status,
+          'event.outcome': status === 200 ? 'success' : 'failure',
+          'event.duration': Number(process.hrtime.bigint() - started),
+          'payment.region': paymentRegion,
+          'payment.attempt': attempt,
+          'client.application.name': client ?? '',
+          'trace.id': span.spanContext().traceId,
+          message: `provider ${paymentRegion} attempt ${attempt} returned ${status}`,
+        }));
+        span.end();
+      }
+    }
+    return false;
+  };
+
   const handle = async (request: IncomingMessage, response: ServerResponse): Promise<void> => {
     const path = new URL(request.url ?? '/', 'http://storefront').pathname;
     if (request.method !== 'GET') {
@@ -74,7 +141,7 @@ export function createApp(registry: Registry = new Registry(), catalogUrl = proc
           await new Promise((resolve) => setTimeout(resolve, 6000));
         }
         send(response, path, 503, 'text/plain', 'checkout unavailable\n');
-      } else if (await checkoutAvailable(request)) {
+      } else if (await checkoutAvailable(request) && await paymentAvailable(request)) {
         send(response, path, 200, 'text/html; charset=utf-8', CHECKOUT);
       } else {
         send(response, path, 503, 'text/plain', 'checkout unavailable\n');

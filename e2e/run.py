@@ -57,7 +57,8 @@ def start(tag, kind, digests):
 def checks(session, repair, started_at=None):
     for machine, unit in (("app-01", "k3s"), ("app-02", "k3s-agent"),
                           ("data-01", "postgresql@18-main"), ("ops-01", "elasticsearch"),
-                          ("ops-01", "kibana"), ("ops-01", "quest-service")):
+                          ("ops-01", "kibana"), ("ops-01", "quest-service"),
+                          ("ops-01", "payment-provider")):
         until(f"{machine} {unit}", lambda m=machine, u=unit: on(session, m, f"systemctl is-active {u}") == "active")
     until("both app nodes", lambda: "app-02" in on(session, "desk-01", "kubectl --kubeconfig=/home/laborant/.kube/config get nodes", user="laborant"))
     until("live edge logs", lambda: int(on(session, "ops-01",
@@ -150,6 +151,15 @@ kubectl --kubeconfig=/home/laborant/.kube/config -n shop rollout status deployme
             on(session, "desk-01",
                f"PGHOST=data-01 PGDATABASE=orders PGUSER=ops_db psql -v ON_ERROR_STOP=1 -c 'CREATE INDEX CONCURRENTLY checkout_wrong_index ON checkout_lookup ({column})'",
                user="laborant")
+        elif kind == "retries":
+            on(session, "desk-01", """set -e
+cd /home/laborant/platform
+git pull --ff-only
+sed -i '/- name: PAYMENT_RETRIES/{n;s/3/1/;}' apps/storefront/deployment.yaml
+git add apps/storefront/deployment.yaml
+git -c user.name='Quest test' -c user.email='test@shop.invalid' commit -m 'Reduce checkout retries'
+git push
+""", user="laborant")
         time.sleep(150)
         phase = json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"]
         if phase in {"resolved", "resolved_late"}:
@@ -185,6 +195,20 @@ git push
            f"PGHOST=data-01 PGDATABASE=orders PGUSER=ops_db psql -v ON_ERROR_STOP=1 -c 'CREATE INDEX CONCURRENTLY {index} ON checkout_lookup (lower({column}))'",
            user="laborant", timeout=300)
         until("resolved page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "resolved", 600)
+    elif repair == "auto" and details["incident"]["kind"] == "retries":
+        healthy = details["incident"]["decoy"]
+        if healthy not in {"east", "west"}:
+            raise RuntimeError("unexpected provider region")
+        on(session, "desk-01", f"""set -e
+cd /home/laborant/platform
+git pull --ff-only
+sed -i '/- name: PAYMENT_RETRIES/{{n;s/1/3/;}}' apps/storefront/deployment.yaml
+sed -i '/- name: PAYMENT_REGION/{{n;s/value: .*/value: {healthy}/;}}' apps/storefront/deployment.yaml
+git add apps/storefront/deployment.yaml
+git -c user.name='Quest test' -c user.email='test@shop.invalid' commit -m 'Use healthy checkout provider region'
+git push
+""", user="laborant")
+        until("resolved page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "resolved", 600)
     print("real-VM checks passed")
 
 
@@ -194,7 +218,7 @@ def main():
     parser.add_argument("--tag", help="start a new debug session from an uploaded image tag")
     parser.add_argument("--digest", action="append", default=[], metavar="TARGET=SHA256",
                         help="pin an uploaded debug image; pass one for each VM target")
-    parser.add_argument("--kind", choices=["lock", "client", "release", "deep_error", "slow_query"], default="lock")
+    parser.add_argument("--kind", choices=["lock", "client", "release", "deep_error", "slow_query", "retries"], default="lock")
     parser.add_argument("--repair", choices=["auto", "wrong", "none"], default="auto")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()

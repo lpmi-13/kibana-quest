@@ -73,6 +73,41 @@ test('checkout follows catalog availability while browsing still works', async (
   }
 });
 
+test('slow provider retries stay visible and switching regions recovers checkout', async () => {
+  const seen: string[] = [];
+  const provider = createServer((request, response) => {
+    const region = request.url?.split('/')[1] ?? '';
+    const attempt = Number(request.headers['x-checkout-attempt']);
+    seen.push(`${region}:${attempt}`);
+    const status = region === 'east' && attempt < 3 ? 503 : 200;
+    response.writeHead(status, { 'Content-Type': 'application/json' });
+    response.end(JSON.stringify({ available: status === 200 }));
+  });
+  await new Promise<void>((resolve) => provider.listen(0, '127.0.0.1', resolve));
+  const providerUrl = `http://127.0.0.1:${(provider.address() as AddressInfo).port}`;
+  const apps: [Server, Server, Server] = [
+    createApp(new Registry(), undefined, providerUrl, 'east', 3),
+    createApp(new Registry(), undefined, providerUrl, 'east', 1),
+    createApp(new Registry(), undefined, providerUrl, 'west', 3),
+  ];
+  try {
+    for (const app of apps) await new Promise<void>((resolve) => app.listen(0, '127.0.0.1', resolve));
+    const url = (app: Server): string => `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+    assert.equal((await fetch(`${url(apps[0])}/checkout`)).status, 200);
+    assert.deepEqual(seen, ['east:1', 'east:2', 'east:3']);
+    seen.length = 0;
+    assert.equal((await fetch(`${url(apps[1])}/checkout`)).status, 503);
+    assert.deepEqual(seen, ['east:1']);
+    seen.length = 0;
+    assert.equal((await fetch(`${url(apps[2])}/checkout`)).status, 200);
+    assert.deepEqual(seen, ['west:1']);
+  } finally {
+    for (const app of apps) app.closeAllConnections();
+    provider.closeAllConnections();
+    await Promise.all([...apps, provider].map((app) => new Promise((resolve) => app.close(resolve))));
+  }
+});
+
 test('health reports the process', async () => {
   const response = await fetch(`${base}/healthz`);
   assert.equal(response.status, 200);

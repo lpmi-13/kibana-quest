@@ -15,7 +15,9 @@ GUIDE_RELEASE = ("Failures after a change", "Server errors after a release",
                  "Rank failing routes with ES|QL", "Compare before and after a release")
 GUIDE_DEEP_ERROR = ("Find a slow dependency in a trace", "Correlate a trace with its logs")
 GUIDE_SLOW_QUERY = ("Find the log pattern that matters", "Find a slow dependency in a trace")
+GUIDE_RETRIES = ("Find a slow dependency in a trace",)
 BAD_STOCK_COLUMNS = ("available_stock", "stock_on_hand", "stock_left")
+RETRY_REGIONS = ("east", "west")
 SLOW_LOOKUPS = (
     ("checkout_shipping_key", "shipping_key"),
     ("checkout_tax_key", "tax_key"),
@@ -47,6 +49,8 @@ class Incident:
         if self.kind == "deep_error":
             return f"Checkout requests have failed since {time} ({ago} minutes ago). Browsing still works."
         if self.kind == "slow_query":
+            return f"Checkout has been slow since {time} ({ago} minutes ago). Browsing still works."
+        if self.kind == "retries":
             return f"Checkout has been slow since {time} ({ago} minutes ago). Browsing still works."
         return f"Checkout requests have failed more than usual since {time} ({ago} minutes ago)."
 
@@ -83,6 +87,14 @@ class Incident:
                 "guide": [*GUIDE_WAY_IN, *GUIDE_SLOW_QUERY],
                 "discover": "/app/discover#/?_a=(query:(language:kuery,query:'service.name:postgres and message:*checkout_lookup*'))",
             }
+        if self.kind == "retries":
+            return {
+                "cause": "Checkout retried a slow provider region before it succeeded.",
+                "value": self.value,
+                "fix": f"Set PAYMENT_REGION to {self.decoy} in the storefront deployment through the platform repo.",
+                "guide": [*GUIDE_WAY_IN, *GUIDE_RETRIES],
+                "discover": f"/app/discover#/?_a=(query:(language:kuery,query:'service.name:storefront and payment.region:{self.value}'))",
+            }
         return {
             "cause": f"A new {self.service} version broke {self.path}.",
             "value": self.value,
@@ -94,7 +106,7 @@ class Incident:
 
 def choose(seed: int, kind: str | None = None):
     rng = random.Random(seed)
-    kind = kind or rng.choice(("release", "client", "lock", "deep_error", "slow_query"))
+    kind = kind or rng.choice(("release", "client", "lock", "deep_error", "slow_query", "retries"))
     if kind == "lock":
         app, decoy = rng.sample(LOCK_APPS, 2)
         return Incident(kind, app, decoy, rng.choice(("SHARE", "SHARE ROW EXCLUSIVE", "ACCESS EXCLUSIVE")), seed)
@@ -113,4 +125,9 @@ def choose(seed: int, kind: str | None = None):
     if kind == "slow_query":
         name, column = rng.choice(SLOW_LOOKUPS)
         return Incident(kind, name, "", "/checkout", seed, service="catalog", fault=column)
+    if kind == "retries":
+        bad = rng.choice(RETRY_REGIONS)
+        healthy = next(region for region in RETRY_REGIONS if region != bad)
+        return Incident(kind, bad, healthy, "/checkout", seed,
+                        intensity=rng.choice((250, 350, 450)), service="storefront")
     raise ValueError(kind)

@@ -65,6 +65,31 @@ ports:
 endpoints:
   - addresses: ["172.16.0.13"]
 ---
+apiVersion: v1
+kind: Service
+metadata:
+  name: checkout-provider
+  namespace: shop
+spec:
+  ports:
+    - port: 9300
+      targetPort: 9300
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: checkout-provider-ops-01
+  namespace: shop
+  labels:
+    kubernetes.io/service-name: checkout-provider
+addressType: IPv4
+ports:
+  - name: ""
+    port: 9300
+    protocol: TCP
+endpoints:
+  - addresses: ["172.16.0.13"]
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -102,6 +127,9 @@ spec:
             - {name: SERVICE_VERSION, value: "1.0.0"}
             - {name: OTEL_EXPORTER_OTLP_ENDPOINT, value: "http://otel-gateway:4318"}
             - {name: CATALOG_URL, value: "http://catalog:8000"}
+            - {name: PAYMENT_URL, value: "http://checkout-provider:9300"}
+            - {name: PAYMENT_REGION, value: east}
+            - {name: PAYMENT_RETRIES, value: "3"}
           ports:
             - {name: http, containerPort: 8000}
           readinessProbe:

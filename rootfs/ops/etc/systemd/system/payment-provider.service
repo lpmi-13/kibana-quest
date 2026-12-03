@@ -1,0 +1,11 @@
+[Unit]
+Description=Two-region checkout provider
+Wants=network-online.target
+After=network-online.target
+[Service]
+Type=simple
+User=laborant
+ExecStart=/usr/bin/python3 /opt/quest/payment.py
+Restart=always
+[Install]
+WantedBy=multi-user.target

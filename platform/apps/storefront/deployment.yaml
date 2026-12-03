@@ -43,6 +43,12 @@ spec:
           value: http://otel-gateway:4318
         - name: CATALOG_URL
           value: http://catalog:8000
+        - name: PAYMENT_URL
+          value: http://checkout-provider:9300
+        - name: PAYMENT_REGION
+          value: east
+        - name: PAYMENT_RETRIES
+          value: '3'
         ports:
         - name: http
           containerPort: 8000

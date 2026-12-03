@@ -8,9 +8,9 @@ For the current implementation state, outstanding work and handoff notes, read t
 
 ## Current scope
 
-The local implementation includes five VM images, the shop, synthetic customers, Elasticsearch and Kibana 9.5.2, log backfill and shipping, a Lens dashboard and alert rules, a platform Git server and reconciler, runbooks, an incident page, a private clock and evaluator, and three first-slice fault paths. The release fault draws orders or storefront and a healthy catalog or fulfilment release as a decoy. The client and lock faults draw a fresh client name or database application name.
+The public playground is [Kibana Quest](https://labs.iximiuz.com/playgrounds/kibana-quest-6f3e22af). It has five VM images, a live shop and synthetic customers, Elasticsearch and Kibana 9.5.2, backfilled and live logs, a Lens dashboard and alerts, OpenTelemetry traces, a platform Git server and reconciler, runbooks, and a private incident clock and evaluator. Its six incident paths cover a bad release, an abusive client, a database lock, a missing checkout index, a retrying payment provider, and an error in the catalog call chain.
 
-The real-VM checks and publication gates are outstanding. [Spike results](docs/spike-results.md) separates measured local results from checks that still need a playground. No playground URL exists yet. Slice 2 traces and incidents are not implemented.
+[Spike results](docs/spike-results.md) separates measured platform behavior from checks that still need a learner session. The [local ledger](LEDGER.md) records the incident checks, release manifests and remaining platform questions.
 
 ## Layout
 
@@ -39,8 +39,8 @@ make images TAG=dev
 The real-VM harness accepts a published tag or an existing debug session:
 
 ```sh
-uv run --group dev python e2e/run.py --tag v4 --kind lock
-uv run --group dev python e2e/run.py --tag v4 --kind lock --repair wrong
+uv run --group dev python e2e/run.py --tag v5 --kind retries
+uv run --group dev python e2e/run.py --tag v5 --kind retries --repair wrong
 uv run --group dev python e2e/run.py --session <session-id> --repair auto
 ```
 

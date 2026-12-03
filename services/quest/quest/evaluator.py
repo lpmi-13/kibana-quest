@@ -38,6 +38,9 @@ class Evaluator:
         self.release_decoy = "catalog"
         self.deep_error = False
         self.slow_index = None
+        self.retry_bad_region = None
+        self.retry_healthy_region = None
+        self.last_provider_count = None
         self.last_synth = None
 
     async def request(self, session, method, path, **kwargs):
@@ -63,7 +66,8 @@ class Evaluator:
         except (ValueError, TypeError):
             products = None
         checkout_broken = checkout[0] != 200 or cart_checkout[0] != 200
-        impacted = (checkout[2] > 0.15 and cart_checkout[2] > 0.15) if self.slow_index else (
+        latency_fault = self.slow_index is not None or self.retry_bad_region is not None
+        impacted = (checkout[2] > 0.15 and cart_checkout[2] > 0.15) if latency_fault else (
             order[0] != 201 or checkout_broken)
         return browse[0] == 200 and isinstance(products, list) and bool(products) and impacted
 
@@ -98,7 +102,7 @@ class Evaluator:
             return Check("customer SLO", "unknown")
 
     async def _latency_slo(self, session):
-        if self.slow_index is None:
+        if self.slow_index is None and self.retry_bad_region is None:
             return ()
         query = {
             "size": 0,
@@ -144,6 +148,46 @@ class Evaluator:
             return (Check("checkout lookup indexes", "pass" if names <= found else "fail"),)
         except (psycopg.Error, asyncio.TimeoutError):
             return (Check("checkout lookup indexes", "unknown"),)
+
+    async def _payment_setting(self):
+        if self.retry_bad_region is None:
+            return ()
+
+        def read_deployment():
+            return subprocess.run(["kubectl", "get", "deployment", "storefront", "-n", "shop", "-o", "json"],
+                                  capture_output=True, text=True, timeout=5, check=True).stdout
+
+        try:
+            deployment = json.loads(await asyncio.to_thread(read_deployment))
+            container = deployment["spec"]["template"]["spec"]["containers"][0]
+            env = {item["name"]: item.get("value") for item in container["env"]}
+            expected = {"PAYMENT_URL": "http://checkout-provider:9300",
+                        "PAYMENT_REGION": self.retry_healthy_region, "PAYMENT_RETRIES": "3"}
+            if not all(name in env for name in expected):
+                return (Check("provider route", "unknown"),)
+            return (Check("provider route", "pass" if all(env[name] == value for name, value in expected.items())
+                          else "fail"),)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError):
+            return (Check("provider route", "unknown"),)
+
+    async def _provider_activity(self, session):
+        if self.retry_bad_region is None:
+            return ()
+        try:
+            async with session.get("http://127.0.0.1:9300/status",
+                                   timeout=aiohttp.ClientTimeout(total=3)) as response:
+                if response.status != 200:
+                    return (Check("provider traffic", "unknown"),)
+                body = await response.json()
+            if body["slow_region"] != self.retry_bad_region:
+                return (Check("provider traffic", "fail"),)
+            count = int(body["counts"].get(self.retry_healthy_region, 0))
+            previous, self.last_provider_count = self.last_provider_count, count
+            if previous is None:
+                return (Check("provider traffic", "unknown"),)
+            return (Check("provider traffic", "pass" if count > previous else "fail"),)
+        except (aiohttp.ClientError, asyncio.TimeoutError, ValueError, TypeError, KeyError):
+            return (Check("provider traffic", "unknown"),)
 
     async def _database(self, client_ref, order_id):
         if order_id is None:
@@ -270,15 +314,18 @@ class Evaluator:
             except (ValueError, AttributeError):
                 pass
         checks.append(Check("order placed", "pass" if order_id is not None else "fail" if order[0] else "unknown"))
-        database, slo, latency, indexes, side_effects, versions, setting, synthetics = await asyncio.gather(
+        database, slo, latency, indexes, payment, provider, side_effects, versions, setting, synthetics = await asyncio.gather(
             self._database(client_ref, order_id), self._slo(session),
             self._latency_slo(session), self._slow_index_state(),
+            self._payment_setting(), self._provider_activity(session),
             self._client_side_effects(session), self._shop_versions(), self._catalog_setting(),
             self._synthetic_activity(session))
         checks.extend(database)
         checks.append(slo)
         checks.extend(latency)
         checks.extend(indexes)
+        checks.extend(payment)
+        checks.extend(provider)
         checks.extend(side_effects)
         checks.extend(versions)
         checks.extend(setting)

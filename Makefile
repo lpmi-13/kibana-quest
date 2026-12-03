@@ -9,7 +9,7 @@ SYSTEM_IMAGES := rancher/mirrored-pause:3.10.2 rancher/mirrored-coredns-coredns:
 
 test:
 	uv run --group dev pytest -q
-	python3 -m compileall -q services/quest playground tools kibana e2e
+	python3 -m compileall -q services/quest services/payment playground tools kibana e2e
 	python3 -m py_compile rootfs/common/usr/local/libexec/quest-shipper rootfs/ops/usr/local/libexec/quest-platform-init rootfs/ops/usr/local/libexec/quest-reconcile rootfs/ops/usr/local/libexec/quest-bot
 	bash -n playground/publish.sh rootfs/desk/usr/local/libexec/quest-clone-platform
 

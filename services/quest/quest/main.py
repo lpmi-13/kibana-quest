@@ -83,6 +83,7 @@ class Quest:
             if (await self.ready("http://127.0.0.1:9200/_cluster/health")
                     and await self.ready("http://127.0.0.1:5601/kibana/api/status")
                     and await self.ready("http://127.0.0.1:9201/metrics")
+                    and await self.ready("http://127.0.0.1:9300/healthz")
                     and await self.ready("http://127.0.0.1/checkout")
                     and await self.ready("http://127.0.0.1/cart/checkout")
                     and await self.ready("http://127.0.0.1/products")):
@@ -208,13 +209,45 @@ class Quest:
         self.evaluator.slow_index = self.incident.value
         self.save()
 
+    @staticmethod
+    def commit_payment_region(region):
+        repo = Path("/var/lib/quest/seed")
+        with open("/var/lib/quest/git.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            subprocess.run(["git", "fetch", "origin", "main"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "reset", "--hard", "origin/main"], cwd=repo, check=True, capture_output=True)
+            path = repo / "apps" / "storefront" / "deployment.yaml"
+            current = path.read_text()
+            expected = "- name: PAYMENT_REGION\n          value: east"
+            if expected not in current:
+                raise RuntimeError("Expected provider region is missing from the platform repo.")
+            path.write_text(current.replace(expected,
+                                            f"- name: PAYMENT_REGION\n          value: {region}", 1))
+            subprocess.run(["git", "add", str(path.relative_to(repo))], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", f"Route checkout provider to {region}"],
+                           cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=True, capture_output=True)
+
+    async def inject_retries(self):
+        if self.incident.value == "west":
+            await asyncio.to_thread(self.commit_payment_region, "west")
+        async with self.session.post("http://127.0.0.1:9300/control",
+                                     params={"region": self.incident.value,
+                                             "delay": self.incident.intensity / 1000},
+                                     timeout=aiohttp.ClientTimeout(total=5)) as response:
+            if response.status != 200:
+                raise RuntimeError("Checkout provider fault could not be applied.")
+        self.evaluator.retry_bad_region = self.incident.value
+        self.evaluator.retry_healthy_region = self.incident.decoy
+        self.save()
+
     async def prepare(self):
         if not await self.wait_for_shop():
             raise RuntimeError("The shop or Kibana did not become ready within eight minutes.")
         await asyncio.sleep(45)
         seed = secrets.randbits(64)
         kind = os.environ.get("QUEST_KIND") or None
-        if kind is not None and kind not in {"lock", "client", "release", "deep_error", "slow_query"}:
+        if kind is not None and kind not in {"lock", "client", "release", "deep_error", "slow_query", "retries"}:
             raise RuntimeError("Unknown incident kind")
         self.incident = choose(seed, kind)
         self.save()
@@ -226,12 +259,15 @@ class Quest:
             await self.inject_release()
         elif self.incident.kind == "deep_error":
             await self.inject_deep_error()
-        else:
+        elif self.incident.kind == "slow_query":
             await self.inject_slow_query()
+        else:
+            await self.inject_retries()
         for _ in range(24):
             if await self.evaluator.impact(self.session):
                 for _ in range(18):
-                    alert = "quest-checkout-latency" if self.incident.kind == "slow_query" else "quest-checkout-errors"
+                    alert = ("quest-checkout-latency" if self.incident.kind in {"slow_query", "retries"}
+                             else "quest-checkout-errors")
                     if await self.checkout_alert_active(alert):
                         self.started = datetime.now(timezone.utc)
                         self.clock.page(time.time())
@@ -259,6 +295,9 @@ class Quest:
                     self.evaluator.deep_error = True
                 elif self.incident.kind == "slow_query":
                     self.evaluator.slow_index = self.incident.value
+                elif self.incident.kind == "retries":
+                    self.evaluator.retry_bad_region = self.incident.value
+                    self.evaluator.retry_healthy_region = self.incident.decoy
             while self.clock.phase in {"active", "checking"}:
                 report = await self.evaluator.evaluate(self.session)
                 self.clock.tick(time.time(), report.recovered)
@@ -301,6 +340,8 @@ class Quest:
         self.evaluator.release = False
         self.evaluator.deep_error = False
         self.evaluator.slow_index = None
+        self.evaluator.retry_bad_region = None
+        self.evaluator.retry_healthy_region = None
         self.clock = IncidentClock()
         self.incident = None
         self.started = None

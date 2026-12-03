@@ -103,6 +103,7 @@ COPY tracing/gateway.yml /etc/quest/otel-gateway.yml
 COPY platform/ /opt/quest/platform-template/
 COPY services/quest/quest /opt/quest/quest
 COPY services/synth/synth.py /opt/quest/synth.py
+COPY services/payment/provider.py /opt/quest/payment.py
 COPY kibana/ /opt/quest/kibana/
 COPY rootfs/generated/kubeconfig /etc/quest/kubeconfig
 COPY rootfs/generated/ops.env /etc/quest/ops.env
@@ -113,6 +114,6 @@ RUN set -eu; \
     chmod 600 /etc/quest/kubeconfig /etc/quest/ops.env; \
     rm -f /etc/nginx/sites-enabled/default; \
     ln -s /etc/nginx/sites-available/shop /etc/nginx/sites-enabled/shop; \
-    systemctl enable elasticsearch kibana quest-otel-gateway quest-ingest-setup quest-kibana-setup quest-backfill nginx quest-platform-init quest-git quest-reconcile quest-bot quest-synth quest-service
+    systemctl enable elasticsearch kibana quest-otel-gateway quest-ingest-setup quest-kibana-setup quest-backfill nginx quest-platform-init quest-git quest-reconcile quest-bot quest-synth payment-provider quest-service
 USER laborant
 ENV HOME=/home/laborant
