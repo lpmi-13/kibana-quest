@@ -39,6 +39,10 @@ spec:
         env:
         - name: SERVICE_VERSION
           value: 1.0.0
+        - name: OTEL_EXPORTER_OTLP_ENDPOINT
+          value: http://otel-gateway:4318
+        - name: CATALOG_URL
+          value: http://catalog:8000
         ports:
         - name: http
           containerPort: 8000

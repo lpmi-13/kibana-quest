@@ -20,6 +20,11 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/propagation"
+	"go.opentelemetry.io/otel/trace"
 )
 
 const serviceName = "orders"
@@ -120,9 +125,17 @@ type orderStore interface {
 type pgStore struct{ pool *pgxpool.Pool }
 
 func (s pgStore) place(ctx context.Context, clientRef string, productID, quantity int) (int64, string, error) {
+	ctx, span := otel.Tracer(serviceName).Start(ctx, "INSERT orders", trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(attribute.String("db.system.name", "postgresql"),
+			attribute.String("db.operation.name", "INSERT"), attribute.String("db.collection.name", "orders")))
+	defer span.End()
 	var id int64
 	var status string
 	err := s.pool.QueryRow(ctx, placeOrderSQL, clientRef, productID, quantity).Scan(&id, &status)
+	if err != nil {
+		span.RecordError(err)
+		span.SetStatus(codes.Error, err.Error())
+	}
 	return id, status, err
 }
 
@@ -207,7 +220,7 @@ func handlePlaceOrder(store orderStore, m metrics) http.HandlerFunc {
 				return
 			}
 			m.dbErrors.Inc()
-			slog.Error("POST /orders failed", "error", err)
+			slog.Error("POST /orders failed", "error", err, "trace.id", activeTraceID(ctx, ""))
 			respond(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 			return
 		}
@@ -227,9 +240,15 @@ func handleExport(pool *pgxpool.Pool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
 		defer cancel()
+		ctx, span := otel.Tracer(serviceName).Start(ctx, "SELECT orders export", trace.WithSpanKind(trace.SpanKindClient),
+			trace.WithAttributes(attribute.String("db.system.name", "postgresql"),
+				attribute.String("db.operation.name", "SELECT"), attribute.String("db.collection.name", "orders")))
+		defer span.End()
 		var count int
 		if err := pool.QueryRow(ctx, "SELECT count(*) FROM orders, pg_sleep(1.5)").Scan(&count); err != nil {
-			slog.Error("GET /orders/export failed", "error", err)
+			span.RecordError(err)
+			span.SetStatus(codes.Error, err.Error())
+			slog.Error("GET /orders/export failed", "error", err, "trace.id", activeTraceID(ctx, ""))
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "export failed"})
 			return
 		}
@@ -257,21 +276,33 @@ func (w *statusWriter) WriteHeader(status int) {
 
 func logRequest(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		parent := otel.GetTextMapPropagator().Extract(r.Context(), propagation.HeaderCarrier(r.Header))
+		ctx, span := otel.Tracer(serviceName).Start(parent, r.Method+" "+r.URL.Path,
+			trace.WithSpanKind(trace.SpanKindServer),
+			trace.WithAttributes(attribute.String("http.request.method", r.Method),
+				attribute.String("url.path", r.URL.Path)))
+		defer span.End()
+		r = r.WithContext(ctx)
 		started := time.Now()
 		wrapped := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 		next.ServeHTTP(wrapped, r)
-		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
-			return
-		}
+		span.SetAttributes(attribute.Int("http.response.status_code", wrapped.status))
 		outcome := "success"
 		if wrapped.status >= 400 {
 			outcome = "failure"
+		}
+		if wrapped.status >= 500 {
+			span.SetStatus(codes.Error, http.StatusText(wrapped.status))
 		}
 		slog.Info("request", "url.path", r.URL.Path, "http.request.method", r.Method,
 			"http.response.status_code", wrapped.status, "event.outcome", outcome,
 			"event.duration", time.Since(started).Nanoseconds(),
 			"client.application.name", r.Header.Get("X-Client-Application"),
-			"trace.id", r.Header.Get("X-Trace-Id"))
+			"trace.id", activeTraceID(ctx, r.Header.Get("X-Trace-Id")))
 	})
 }
 
@@ -290,6 +321,17 @@ func run() error {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, syscall.SIGINT)
 	defer stop()
+	shutdownTracing, err := initTracing(ctx)
+	if err != nil {
+		return fmt.Errorf("could not start tracing: %w", err)
+	}
+	defer func() {
+		flush, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := shutdownTracing(flush); err != nil {
+			slog.Warn("could not flush traces", "error", err)
+		}
+	}()
 
 	pool, err := pgxpool.NewWithConfig(ctx, poolConfig)
 	if err != nil {

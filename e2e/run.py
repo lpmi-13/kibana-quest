@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check a real debug playground, including a Git push and the lock repair."""
+"""Check a real debug playground, including Git reconciliation and incident repair."""
 
 import argparse
 import json
@@ -54,7 +54,7 @@ def start(tag, kind, digests):
     return output.split()[-1]
 
 
-def checks(session, repair):
+def checks(session, repair, started_at=None):
     for machine, unit in (("app-01", "k3s"), ("app-02", "k3s-agent"),
                           ("data-01", "postgresql@18-main"), ("ops-01", "elasticsearch"),
                           ("ops-01", "kibana"), ("ops-01", "quest-service")):
@@ -69,6 +69,9 @@ def checks(session, repair):
     for rule_id in ("quest-checkout-errors", "quest-partner-rejections", "quest-missing-pages"):
         until(rule_id, lambda ident=rule_id: ident in on(session, "ops-01",
               f"curl -fsS http://127.0.0.1:5601/kibana/api/alerting/rule/{ident}"))
+    until("active page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "active", 600)
+    if started_at is not None:
+        print(f"start to active page: {time.monotonic() - started_at:.1f}s", flush=True)
 
     # A push from the learner workstation must reach the load balancer and survive reconciliation.
     on(session, "desk-01", """set -e
@@ -89,7 +92,6 @@ git push
     until("client unblock", lambda: on(session, "ops-01",
           "curl -s -o /dev/null -w '%{http_code}' -H 'X-Client-Application: quest-e2e-client' http://127.0.0.1/products") == "200", 90)
 
-    until("active page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "active", 600)
     details = json.loads(on(session, "ops-01", "cat /var/lib/quest/run.json"))
     if repair == "auto" and details["incident"]["kind"] == "lock":
         # The private e2e session can read ops state. Learners get the pid through Kibana logs.
@@ -136,11 +138,25 @@ git revert --no-edit {bad_commit}
 git revert --no-edit "$decoy_commit"
 git push
 """, user="laborant")
+        elif kind == "deep_error":
+            on(session, "desk-01", """set -e
+kubectl --kubeconfig=/home/laborant/.kube/config -n shop rollout restart deployment/catalog
+kubectl --kubeconfig=/home/laborant/.kube/config -n shop rollout status deployment/catalog --timeout=90s
+""", user="laborant")
         time.sleep(150)
         phase = json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"]
         if phase in {"resolved", "resolved_late"}:
             raise RuntimeError(f"wrong {kind} fix was accepted")
     elif repair == "auto" and details["incident"]["kind"] == "release":
+        bad_commit = details["incident"]["value"]
+        on(session, "desk-01", f"""set -e
+cd /home/laborant/platform
+git pull --ff-only
+git revert --no-edit {bad_commit}
+git push
+""", user="laborant")
+        until("resolved page", lambda: json.loads(on(session, "ops-01", "curl -fsS http://127.0.0.1:8080/state"))["phase"] == "resolved", 600)
+    elif repair == "auto" and details["incident"]["kind"] == "deep_error":
         bad_commit = details["incident"]["value"]
         on(session, "desk-01", f"""set -e
 cd /home/laborant/platform
@@ -158,7 +174,7 @@ def main():
     parser.add_argument("--tag", help="start a new debug session from an uploaded image tag")
     parser.add_argument("--digest", action="append", default=[], metavar="TARGET=SHA256",
                         help="pin an uploaded debug image; pass one for each VM target")
-    parser.add_argument("--kind", choices=["lock", "client", "release"], default="lock")
+    parser.add_argument("--kind", choices=["lock", "client", "release", "deep_error"], default="lock")
     parser.add_argument("--repair", choices=["auto", "wrong", "none"], default="auto")
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
@@ -172,10 +188,13 @@ def main():
         parser.error("each --digest must be TARGET=SHA256")
     if len(digests) != len(args.digest):
         parser.error("each --digest target must be unique")
+    started_at = time.monotonic() if not args.session else None
     session = args.session or start(args.tag, args.kind, digests)
     print(f"checking {session}", flush=True)
+    if started_at is not None:
+        print(f"playground start returned after {time.monotonic() - started_at:.1f}s", flush=True)
     try:
-        checks(session, args.repair)
+        checks(session, args.repair, started_at)
     finally:
         if not args.session and not args.keep:
             command(["labctl", "playground", "destroy", session], timeout=120)

@@ -12,6 +12,10 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/propagation"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
 type fakeStore struct {
@@ -142,6 +146,39 @@ func TestMetricsCountResponsesAndDatabaseErrors(t *testing.T) {
 func TestOnlyPostIsRouted(t *testing.T) {
 	if response := serve(&fakeStore{}, http.MethodGet, "/orders", ""); response.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status %d", response.Code)
+	}
+}
+
+func TestRequestSpanKeepsTheIncomingTrace(t *testing.T) {
+	oldProvider := otel.GetTracerProvider()
+	oldPropagator := otel.GetTextMapPropagator()
+	exporter := tracetest.NewInMemoryExporter()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSyncer(exporter))
+	otel.SetTracerProvider(provider)
+	otel.SetTextMapPropagator(propagation.TraceContext{})
+	t.Cleanup(func() {
+		otel.SetTracerProvider(oldProvider)
+		otel.SetTextMapPropagator(oldPropagator)
+		_ = provider.Shutdown(context.Background())
+	})
+
+	request := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(`{"product_id":1,"client_ref":"abc"}`))
+	request.Header.Set("traceparent", "00-0123456789abcdef0123456789abcdef-1234567890abcdef-01")
+	request.Header.Set("X-Trace-Id", "0123456789abcdef0123456789abcdef")
+	response := httptest.NewRecorder()
+	logRequest(newMux(&fakeStore{}, prometheus.NewRegistry())).ServeHTTP(response, request)
+	if response.Code != http.StatusCreated {
+		t.Fatalf("status %d", response.Code)
+	}
+	spans := exporter.GetSpans()
+	if len(spans) != 1 || spans[0].Name != "POST /orders" {
+		t.Fatalf("request spans: %#v", spans)
+	}
+	if got := spans[0].SpanContext.TraceID().String(); got != "0123456789abcdef0123456789abcdef" {
+		t.Fatalf("trace id %s", got)
+	}
+	if got := spans[0].Parent.SpanID().String(); got != "1234567890abcdef" {
+		t.Fatalf("parent span id %s", got)
 	}
 }
 

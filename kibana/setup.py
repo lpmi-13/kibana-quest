@@ -28,6 +28,22 @@ def import_objects():
         raise RuntimeError(f"saved-object import failed: {result}")
 
 
+def install_rule(identifier, payload):
+    encoded = json.dumps(payload).encode()
+    try:
+        request("/api/alerting/rule/" + identifier, encoded)
+    except HTTPError as exc:
+        if exc.code != 409:
+            raise
+        # Only update a rule that already exists in this Space.
+        request("/api/alerting/rule/" + identifier)
+        update = {key: payload[key] for key in ("name", "params", "schedule", "actions")}
+        req = Request(URL + "/api/alerting/rule/" + identifier, data=json.dumps(update).encode(), method="PUT",
+                      headers={"kbn-xsrf": "quest-setup", "Content-Type": "application/json"})
+        with urlopen(req, timeout=30) as response:
+            json.load(response)
+
+
 def rule(identifier, name, filter_query, threshold):
     payload = {
         "name": name, "consumer": "stackAlerts", "rule_type_id": ".es-query", "enabled": True,
@@ -40,13 +56,26 @@ def rule(identifier, name, filter_query, threshold):
             "excludeHitsFromPreviousRun": False,
         },
     }
-    try:
-        request("/api/alerting/rule/" + identifier, json.dumps(payload).encode())
-    except HTTPError as exc:
-        if exc.code != 409:
-            raise
-        # A conflicting id is safe only if the rule is present in this Space.
-        request("/api/alerting/rule/" + identifier)
+    install_rule(identifier, payload)
+
+
+def checkout_slo_rule():
+    # Kibana applies the one-minute window to @timestamp before this ES|QL runs.
+    # The routine GET /orders rejections are not customer checkout attempts.
+    query = """FROM shop-logs
+| WHERE service.name.keyword == "edge" AND url.path.keyword IN ("/orders", "/checkout", "/cart/checkout")
+| WHERE url.path.keyword != "/orders" OR http.request.method.keyword == "POST"
+| STATS total = COUNT(*), failures = COUNT(*) WHERE http.response.status_code >= 500
+| WHERE total >= 30 AND failures * 100 > total"""
+    install_rule("quest-checkout-errors", {
+        "name": "Checkout requests failing", "consumer": "stackAlerts", "rule_type_id": ".es-query",
+        "enabled": True, "schedule": {"interval": "10s"}, "actions": [],
+        "params": {
+            "searchType": "esqlQuery", "esqlQuery": {"esql": query}, "timeField": "@timestamp",
+            "timeWindowSize": 1, "timeWindowUnit": "m", "size": 0,
+            "thresholdComparator": ">", "threshold": [0], "aggType": "count", "groupBy": "all",
+        },
+    })
 
 
 def main():
@@ -57,11 +86,7 @@ def main():
         except (HTTPError, URLError, TimeoutError):
             time.sleep(2)
     import_objects()
-    rule("quest-checkout-errors", "Checkout requests failing", {
-        "bool": {"filter": [{"term": {"service.name.keyword": "edge"}},
-                            {"terms": {"url.path.keyword": ["/orders", "/checkout", "/cart/checkout"]}},
-                            {"range": {"http.response.status_code": {"gte": 500}}}]}
-    }, 2)
+    checkout_slo_rule()
     rule("quest-product-errors", "Product pages failing", {
         "bool": {"filter": [{"term": {"service.name.keyword": "edge"}},
                             {"term": {"url.path.keyword": "/products"}},

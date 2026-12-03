@@ -1,7 +1,7 @@
 cluster.name: kibana-quest
 node.name: ops-01
 path.data: /var/lib/elasticsearch
-network.host: 172.16.0.13
+network.host: 0.0.0.0
 http.port: 9200
 discovery.type: single-node
 xpack.security.enabled: false

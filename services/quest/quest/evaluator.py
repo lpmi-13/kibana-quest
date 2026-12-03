@@ -35,6 +35,7 @@ class Evaluator:
         self.abusive_client = None
         self.release = False
         self.release_decoy = "catalog"
+        self.deep_error = False
         self.last_synth = None
 
     async def request(self, session, method, path, **kwargs):
@@ -66,9 +67,15 @@ class Evaluator:
         query = {
             "size": 0,
             "query": {"bool": {"filter": [
-                {"term": {"service.name": "edge"}},
+                {"term": {"service.name.keyword": "edge"}},
                 {"range": {"@timestamp": {"gte": "now-1m"}}},
-            ]}},
+            ], "should": [
+                {"terms": {"url.path.keyword": ["/checkout", "/cart/checkout"]}},
+                {"bool": {"filter": [
+                    {"term": {"url.path.keyword": "/orders"}},
+                    {"term": {"http.request.method.keyword": "POST"}},
+                ]}},
+            ], "minimum_should_match": 1}},
             "aggs": {"failures": {"filter": {"range": {"http.response.status_code": {"gte": 500}}}}},
             "track_total_hits": True,
         }
@@ -146,6 +153,25 @@ class Evaluator:
                            f"registry.northwind.internal/{service}:{version}" else "fail")
                      for service, version in expected.items())
 
+    async def _catalog_setting(self):
+        if not self.deep_error:
+            return ()
+
+        def read_deployment():
+            return subprocess.run(["kubectl", "get", "deployment", "catalog", "-n", "shop", "-o", "json"],
+                                  capture_output=True, text=True, timeout=5, check=True).stdout
+
+        try:
+            deployment = json.loads(await asyncio.to_thread(read_deployment))
+            containers = deployment["spec"]["template"]["spec"]["containers"]
+            setting = next((item["value"] for item in containers[0]["env"]
+                            if item["name"] == "CHECKOUT_STOCK_COLUMN"), None)
+            if setting is None:
+                return (Check("catalog checkout setting", "unknown"),)
+            return (Check("catalog checkout setting", "pass" if setting == "stock" else "fail"),)
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError):
+            return (Check("catalog checkout setting", "unknown"),)
+
     async def _synthetic_activity(self, session):
         try:
             async with session.get("http://127.0.0.1:9201/metrics", timeout=aiohttp.ClientTimeout(total=3)) as response:
@@ -192,13 +218,14 @@ class Evaluator:
             except (ValueError, AttributeError):
                 pass
         checks.append(Check("order placed", "pass" if order_id is not None else "fail" if order[0] else "unknown"))
-        database, slo, side_effects, versions, synthetics = await asyncio.gather(
+        database, slo, side_effects, versions, setting, synthetics = await asyncio.gather(
             self._database(client_ref, order_id), self._slo(session),
-            self._client_side_effects(session), self._shop_versions(),
+            self._client_side_effects(session), self._shop_versions(), self._catalog_setting(),
             self._synthetic_activity(session))
         checks.extend(database)
         checks.append(slo)
         checks.extend(side_effects)
         checks.extend(versions)
+        checks.extend(setting)
         checks.append(synthetics)
         return Report(tuple(checks))

@@ -73,17 +73,27 @@ class Attack:
         self.workers = 0
 
 
+def trace_headers(client):
+    trace_id = uuid.uuid4().hex
+    return {
+        "X-Client-Application": client,
+        "X-Trace-Id": trace_id,
+    }
+
+
 async def costly_export_requests(session, base_url, attack, worker_id):
     while True:
         if attack.client and worker_id < attack.workers:
+            started = time.monotonic()
             try:
                 async with session.get(f"{base_url}{attack.path}",
-                                       headers={"X-Client-Application": attack.client,
-                                                "X-Trace-Id": uuid.uuid4().hex}) as response:
+                                       headers=trace_headers(attack.client)) as response:
                     await response.read()
             except (aiohttp.ClientError, asyncio.TimeoutError):
                 pass
-            await asyncio.sleep(0.05)
+            # A fast upstream failure must not turn the expensive client into the
+            # busiest one by request count. Its simultaneous calls still use the pool.
+            await asyncio.sleep(max(0.05, 9.0 - (time.monotonic() - started)))
         else:
             await asyncio.sleep(0.5)
 
@@ -124,7 +134,7 @@ async def customer(session, base_url, endpoint, requests, latency, traffic, inte
         started = time.perf_counter()
         status, body = 0, b""
         client = "large-partner" if rng.random() < 0.35 else f"partner-{rng.randint(1, 30):02d}"
-        headers = {"X-Client-Application": client, "X-Trace-Id": uuid.uuid4().hex}
+        headers = trace_headers(client)
         try:
             if endpoint == "storefront":
                 async with session.get(f"{base_url}/", headers=headers) as response:
@@ -162,8 +172,7 @@ async def routine_rejections(session, base_url):
     while True:
         for _ in range(45):
             try:
-                async with session.get(f"{base_url}/orders", headers={
-                    "X-Client-Application": "large-partner", "X-Trace-Id": uuid.uuid4().hex}) as response:
+                async with session.get(f"{base_url}/orders", headers=trace_headers("large-partner")) as response:
                     await response.read()
             except (aiohttp.ClientError, asyncio.TimeoutError):
                 pass
@@ -176,8 +185,7 @@ async def routine_missing_pages(session, base_url):
     while True:
         for _ in range(8):
             try:
-                async with session.get(f"{base_url}/not-found", headers={
-                    "X-Client-Application": "site-check", "X-Trace-Id": uuid.uuid4().hex}) as response:
+                async with session.get(f"{base_url}/not-found", headers=trace_headers("site-check")) as response:
                     await response.read()
             except (aiohttp.ClientError, asyncio.TimeoutError):
                 pass

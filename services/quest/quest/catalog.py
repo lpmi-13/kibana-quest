@@ -11,7 +11,10 @@ GUIDE_WAY_IN = ("Triage an alert you don't know", "Drill down from a dashboard s
 GUIDE_LOCK = ("A rare error in a busy service", "Find the log pattern that matters", "Find the incident window")
 GUIDE_CLIENT = ("An increase in rejected sign-ins", "Server errors after a release",
                 "Rank failing routes with ES|QL", "Inspect two panels that disagree")
-GUIDE_RELEASE = ("Failures after a change", "Server errors after a release", "Rank failing routes with ES|QL")
+GUIDE_RELEASE = ("Failures after a change", "Server errors after a release",
+                 "Rank failing routes with ES|QL", "Compare before and after a release")
+GUIDE_DEEP_ERROR = ("Find a slow dependency in a trace", "Correlate a trace with its logs")
+BAD_STOCK_COLUMNS = ("available_stock", "stock_on_hand", "stock_left")
 
 
 @dataclass(frozen=True)
@@ -23,6 +26,7 @@ class Incident:
     seed: int
     intensity: int = 0
     service: str = ""
+    fault: str = ""
 
     def private(self):
         return asdict(self)
@@ -34,6 +38,8 @@ class Incident:
             return f"Placing orders has timed out since {time} ({ago} minutes ago). Browsing still works."
         if self.kind == "client":
             return f"Checkout has been slow and some requests have failed since {time} ({ago} minutes ago)."
+        if self.kind == "deep_error":
+            return f"Checkout requests have failed since {time} ({ago} minutes ago). Browsing still works."
         return f"Checkout requests have failed more than usual since {time} ({ago} minutes ago)."
 
     def reveal(self, pid=None):
@@ -53,6 +59,14 @@ class Incident:
                 "guide": [*GUIDE_WAY_IN, *GUIDE_CLIENT],
                 "discover": f"/app/discover#/?_a=(query:(language:kuery,query:'service.name:edge and client.application.name:{self.value}'))",
             }
+        if self.kind == "deep_error":
+            return {
+                "cause": "The catalog's checkout setting named a product field that does not exist.",
+                "value": f"{self.fault} (commit {self.value})",
+                "fix": "Restore the catalog checkout stock column to stock through the platform repo.",
+                "guide": [*GUIDE_WAY_IN, *GUIDE_DEEP_ERROR],
+                "discover": "/app/discover#/?_a=(query:(language:kuery,query:'service.name:catalog and error.type:UndefinedColumn'))",
+            }
         return {
             "cause": f"A new {self.service} version broke {self.path}.",
             "value": self.value,
@@ -64,7 +78,7 @@ class Incident:
 
 def choose(seed: int, kind: str | None = None):
     rng = random.Random(seed)
-    kind = kind or rng.choice(("release", "client", "lock"))
+    kind = kind or rng.choice(("release", "client", "lock", "deep_error"))
     if kind == "lock":
         app, decoy = rng.sample(LOCK_APPS, 2)
         return Incident(kind, app, decoy, rng.choice(("SHARE", "SHARE ROW EXCLUSIVE", "ACCESS EXCLUSIVE")), seed)
@@ -77,4 +91,7 @@ def choose(seed: int, kind: str | None = None):
         path = "/orders" if service == "orders" else rng.choice(("/checkout", "/cart/checkout"))
         decoy = rng.choice(("catalog", "fulfilment"))
         return Incident(kind, service, decoy, path, seed, rng.choice((1, 2)), service)
+    if kind == "deep_error":
+        return Incident(kind, "catalog", "", "/checkout", seed, service="catalog",
+                        fault=rng.choice(BAD_STOCK_COLUMNS))
     raise ValueError(kind)

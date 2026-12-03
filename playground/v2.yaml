@@ -1,0 +1,137 @@
+kind: playground
+name: kibana-quest-6f3e22af
+base: flexbox
+title: Kibana Quest
+description: A small shop is in trouble. Use Kibana to find the cause, then repair
+  it in 30 minutes.
+categories:
+- linux
+- kubernetes
+- observability
+markdown: Open the Incident tab. The shop is already running. Use Kibana and the runbooks
+  in the IDE to fix the problem.
+playground:
+  networks:
+  - name: local
+    subnet: 172.16.0.0/24
+  machines:
+  - name: desk-01
+    users:
+    - name: root
+    - name: laborant
+      default: true
+    drives:
+    - source: oci://ghcr.io/lpmi-13/kibana-quest-desk-rootfs:v2@sha256:f9185efffda9cec09ea89a18bb98c54dfc1e8e021aecd8747a1e34e27455a9aa
+      mount: /
+      size: 8GiB
+    network:
+      interfaces:
+      - address: 172.16.0.10/24
+        network: local
+    resources:
+      cpuCount: 1
+      ramSize: 1536MiB
+  - name: app-01
+    users:
+    - name: root
+    - name: laborant
+      default: true
+    drives:
+    - source: oci://ghcr.io/lpmi-13/kibana-quest-app-server-rootfs:v2@sha256:ceeb00f9c46bc61ad3d1b8718bbcd40c67533ae61ca5f26503b4f517d4ce25dc
+      mount: /
+      size: 12GiB
+    network:
+      interfaces:
+      - address: 172.16.0.11/24
+        network: local
+    resources:
+      cpuCount: 2
+      ramSize: 3GiB
+  - name: app-02
+    users:
+    - name: root
+    - name: laborant
+      default: true
+    drives:
+    - source: oci://ghcr.io/lpmi-13/kibana-quest-app-agent-rootfs:v2@sha256:ca985ebe7812bb508c07800f31355e69e25cbae72dba9d55ff35d84e00c56e85
+      mount: /
+      size: 12GiB
+    network:
+      interfaces:
+      - address: 172.16.0.14/24
+        network: local
+    resources:
+      cpuCount: 2
+      ramSize: 2560MiB
+  - name: data-01
+    users:
+    - name: root
+    - name: laborant
+      default: true
+    drives:
+    - source: oci://ghcr.io/lpmi-13/kibana-quest-data-rootfs:v2@sha256:645fade445f9e8f89f427301caeda772975c557d483bd44163eae2bdf199617d
+      mount: /
+      size: 8GiB
+    network:
+      interfaces:
+      - address: 172.16.0.12/24
+        network: local
+    resources:
+      cpuCount: 1
+      ramSize: 1536MiB
+    noSSH: true
+  - name: ops-01
+    users:
+    - name: root
+    - name: laborant
+      default: true
+    drives:
+    - source: oci://ghcr.io/lpmi-13/kibana-quest-ops-rootfs:v2@sha256:715b32264769f1060a60ced0ef7635f08ae1ff44d33429e5aab2dd3d18ef1142
+      mount: /
+      size: 20GiB
+    network:
+      interfaces:
+      - address: 172.16.0.13/24
+        network: local
+    resources:
+      cpuCount: 4
+      ramSize: 7GiB
+    noSSH: true
+  tabs:
+  - id: incident
+    kind: http-port
+    name: Incident
+    machine: ops-01
+    number: 8080
+    access: public
+  - id: kibana
+    kind: http-port
+    name: Kibana
+    machine: ops-01
+    number: 5601
+    access: public
+  - id: terminal
+    kind: terminal
+    name: Terminal
+    machine: desk-01
+  - id: ide
+    kind: ide
+    name: IDE
+    machine: desk-01
+  initTasks:
+    wait_for_incident:
+      name: wait_for_incident
+      machine: ops-01
+      init: true
+      user: root
+      timeout_seconds: 600
+      run: '#!/bin/bash
+
+        curl -fsS -m 3 http://127.0.0.1:8080/healthz >/dev/null
+
+        '
+  accessControl:
+    canList: &id001
+    - anyone
+    canRead: *id001
+    canStart: *id001

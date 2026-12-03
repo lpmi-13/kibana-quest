@@ -12,6 +12,7 @@ from quest.catalog import Incident, choose
 from quest.evaluator import Check, Report
 from quest.evaluator import Evaluator
 from quest.main import Quest
+from synth import trace_headers
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,6 +62,14 @@ def test_backfill_uses_the_live_edge_fields():
             "http.response.status_code", "event.outcome", "event.duration", "client.application.name",
             "host.name", "service.node.name", "message"} <= set(doc)
 
+    outcomes = iter((0.9, 0.0))
+    failing = SimpleNamespace(choices=lambda *_args, **_kwargs: ["/orders"],
+                              random=lambda: next(outcomes), randint=lambda *_args: 1,
+                              getrandbits=lambda _bits: 1)
+    error = backfill.event(1_700_000_000, failing)
+    assert error["http.response.status_code"] == 503
+    assert error["error.type"] == "UpstreamError"
+
 
 def test_live_edge_and_postgres_logs_keep_contract_fields():
     edge = shipper.parse("/var/log/nginx/shop.log", json.dumps({
@@ -71,10 +80,40 @@ def test_live_edge_and_postgres_logs_keep_contract_fields():
     assert edge["http.response.status_code"] == 503
     assert edge["event.duration"] == 250_000_000
     assert edge["event.outcome"] == "failure"
+    pod = shipper.parse("/var/log/pods/shop_orders-6bb7f5d7f4-k2m9a_abc123/orders/0.log",
+                        '2026-12-02T12:00:00Z stdout F {"msg":"request","service.version":"1.0.0"}')
+    assert pod["service.name"] == "orders"
+    assert pod["service.node.name"] == "orders-6bb7f5d7f4-k2m9a"
+    failed = shipper.parse("/var/log/pods/shop_orders-6bb7f5d7f4-k2m9a_abc123/orders/0.log",
+                           '2026-12-02T12:00:00Z stdout F {"msg":"POST /orders failed","error":"statement timeout"}')
+    assert failed["error.message"] == "statement timeout"
+    assert "error" not in failed
     database = shipper.parse("/var/log/postgresql/postgresql-18-main.log",
                              "2026-12-02 12:00:00.123 UTC [12345] ops_db@orders app=admin-console from 172.16.0.13 LOG: process 12 still waiting")
     assert database["process.pid"] == 12345
     assert database["client.application.name"] == "admin-console"
+
+
+def test_shipper_retry_reuses_document_id_after_partial_bulk_failure(monkeypatch, tmp_path):
+    logfile = tmp_path / "shop.log"
+    logfile.write_text(json.dumps({"status": 503, "request_time": 0.2, "url.path": "/orders"}) + "\n")
+    monkeypatch.setattr(shipper, "PATHS", (str(logfile),))
+    monkeypatch.setattr(shipper, "STATE", tmp_path / "offsets.json")
+    sent = []
+
+    def post(events):
+        sent.append(events)
+        if len(sent) == 1:
+            raise ValueError("partial bulk failure")
+
+    monkeypatch.setattr(shipper, "post", post)
+    with pytest.raises(ValueError, match="partial bulk failure"):
+        shipper.cycle({})
+    assert not shipper.STATE.exists()
+    offsets = shipper.cycle({})
+    assert offsets[str(logfile)] == logfile.stat().st_size
+    assert sent[0][0][0] == sent[1][0][0]
+    assert sent[1][0][1]["error.type"] == "UpstreamError"
 
 
 def test_public_page_has_no_answer_and_reveal_names_guide_scenarios():
@@ -84,6 +123,8 @@ def test_public_page_has_no_answer_and_reveal_names_guide_scenarios():
     assert "14:02 (6 minutes ago)" in page
     assert incident.value not in page
     assert "Triage an alert you don't know" in incident.reveal(123)["guide"]
+    release = choose(10, "release")
+    assert "Compare before and after a release" in release.reveal()["guide"]
 
 
 def test_unknown_evidence_cannot_resolve_an_incident():
@@ -123,6 +164,48 @@ def test_release_choice_varies_culprit_path_defect_and_decoy():
     assert {choice.intensity for choice in choices} == {1, 2}
     assert {choice.decoy for choice in choices} == {"catalog", "fulfilment"}
     assert all(choice.service != choice.decoy for choice in choices)
+
+
+def test_deep_error_draws_the_bad_setting_and_keeps_it_out_of_the_page():
+    choices = [choose(seed, "deep_error") for seed in range(100)]
+    assert {choice.fault for choice in choices} == {"available_stock", "stock_on_hand", "stock_left"}
+    chosen = choices[0]
+    started = datetime(2026, 12, 3, 12, 0, tzinfo=timezone.utc)
+    assert chosen.fault not in chosen.page(started, started)
+    assert chosen.fault in chosen.reveal()["value"]
+    assert "Correlate a trace with its logs" in chosen.reveal()["guide"]
+
+
+def test_synthetic_customers_start_a_trace_the_apm_ui_can_open():
+    headers = trace_headers("partner-01")
+    assert headers["X-Client-Application"] == "partner-01"
+    assert len(headers["X-Trace-Id"]) == 32
+    assert "traceparent" not in headers
+
+
+def test_deep_error_injection_records_commit_and_checks_setting(monkeypatch, tmp_path):
+    import quest.main as main_module
+    import quest.evaluator as evaluator_module
+
+    monkeypatch.setattr(main_module, "STATE", tmp_path / "run.json")
+    quest = Quest()
+    quest.incident = choose(1, "deep_error")
+    monkeypatch.setattr(quest, "commit_catalog_setting", lambda column: f"commit-for-{column}")
+    asyncio.run(quest.inject_deep_error())
+    assert quest.incident.value == f"commit-for-{quest.incident.fault}"
+    assert quest.evaluator.deep_error
+
+    setting = {"value": quest.incident.fault}
+
+    def get_catalog(*_args, **_kwargs):
+        return SimpleNamespace(stdout=json.dumps({"spec": {"template": {"spec": {"containers": [
+            {"env": [{"name": "CHECKOUT_STOCK_COLUMN", "value": setting["value"]}]}
+        ]}}}}))
+
+    monkeypatch.setattr(evaluator_module.subprocess, "run", get_catalog)
+    assert asyncio.run(quest.evaluator._catalog_setting())[0].state == "fail"
+    setting["value"] = "stock"
+    assert asyncio.run(quest.evaluator._catalog_setting())[0].state == "pass"
 
 
 def test_storefront_checkout_failure_confirms_impact():

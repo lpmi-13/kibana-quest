@@ -24,7 +24,7 @@ def event(stamp, rng):
         method = "GET"
     elif rng.random() < 0.002:
         status = 503
-    return {
+    document = {
         "@timestamp": datetime.fromtimestamp(stamp, timezone.utc).isoformat(),
         "service.name": "edge", "service.version": "1.0.0", "service.node.name": "ops-01",
         "host.name": "ops-01", "log.level": "info", "url.path": path,
@@ -34,6 +34,9 @@ def event(stamp, rng):
         "event.duration": rng.randint(2_000_000, 50_000_000),
         "message": f"{method} {path} {status}",
     }
+    if status >= 500:
+        document["error.type"] = "UpstreamError"
+    return document
 
 
 def bulk(events):

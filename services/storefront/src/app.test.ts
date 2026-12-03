@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import type { AddressInfo } from 'node:net';
-import type { Server } from 'node:http';
+import { createServer, type Server } from 'node:http';
 import { after, before, test } from 'node:test';
+import { Registry } from 'prom-client';
 import { createApp } from './app.js';
 
 let server: Server;
@@ -43,6 +44,32 @@ test('the bad release affects only its chosen checkout path', async () => {
   } finally {
     delete process.env.BAD_RELEASE;
     delete process.env.BAD_PATH;
+  }
+});
+
+test('checkout follows catalog availability while browsing still works', async () => {
+  let available = true;
+  const catalog = createServer((_request, response) => {
+    response.writeHead(available ? 200 : 500, { 'Content-Type': 'application/json' });
+    response.end(available ? '{"available":true}' : '{"error":"bad stock setting"}');
+  });
+  await new Promise<void>((resolve) => catalog.listen(0, '127.0.0.1', resolve));
+  const catalogUrl = `http://127.0.0.1:${(catalog.address() as AddressInfo).port}`;
+  const dependent = createApp(new Registry(), catalogUrl);
+  await new Promise<void>((resolve) => dependent.listen(0, '127.0.0.1', resolve));
+  const url = `http://127.0.0.1:${(dependent.address() as AddressInfo).port}`;
+  try {
+    assert.equal((await fetch(`${url}/checkout`)).status, 200);
+    available = false;
+    assert.equal((await fetch(`${url}/checkout`)).status, 503);
+    assert.equal((await fetch(`${url}/`)).status, 200);
+  } finally {
+    dependent.closeAllConnections();
+    catalog.closeAllConnections();
+    await Promise.all([
+      new Promise((resolve) => dependent.close(resolve)),
+      new Promise((resolve) => catalog.close(resolve)),
+    ]);
   }
 });
 

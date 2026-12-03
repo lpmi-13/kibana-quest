@@ -5,3 +5,6 @@ __pycache__/
 *.pyc
 playground/manifest.yaml
 test-results/
+.playwright-cli/
+services/storefront/node_modules/
+services/storefront/dist/

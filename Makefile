@@ -5,7 +5,7 @@ SHOP_REGISTRY := registry.northwind.internal
 IMAGES := rootfs/generated/images
 SYSTEM_IMAGES := rancher/mirrored-pause:3.10.2 rancher/mirrored-coredns-coredns:1.14.7
 
-.PHONY: test service-tests generated shop-images images e2e
+.PHONY: test service-tests generated shop-images shop-rootfs images e2e
 
 test:
 	uv run --group dev pytest -q
@@ -39,6 +39,11 @@ shop-images:
 	mkdir -p $(IMAGES)
 	docker save -o $(IMAGES)/system.tar $(SYSTEM_IMAGES)
 	docker save -o $(IMAGES)/shop.tar $(SHOP_REGISTRY)/orders:1.0.0 $(SHOP_REGISTRY)/orders:1.1.0-bad $(SHOP_REGISTRY)/orders:1.1.1-slow $(SHOP_REGISTRY)/storefront:1.0.0 $(SHOP_REGISTRY)/storefront:1.1.0-bad-checkout $(SHOP_REGISTRY)/storefront:1.1.0-bad-cart $(SHOP_REGISTRY)/storefront:1.1.1-slow-checkout $(SHOP_REGISTRY)/storefront:1.1.1-slow-cart $(SHOP_REGISTRY)/catalog:1.0.0 $(SHOP_REGISTRY)/catalog:1.1.0 $(SHOP_REGISTRY)/fulfilment:1.0.0 $(SHOP_REGISTRY)/fulfilment:1.1.0
+
+# Both k3s nodes preload the shop archive. Rebuild both VM images after a shop-only edit.
+shop-rootfs: shop-images
+	docker build -f rootfs/Dockerfile --target app-server -t $(REGISTRY)/kibana-quest-app-server-rootfs:$(TAG) .
+	docker build -f rootfs/Dockerfile --target app-agent -t $(REGISTRY)/kibana-quest-app-agent-rootfs:$(TAG) .
 
 images: generated shop-images
 	@for vm in $(VMS); do \

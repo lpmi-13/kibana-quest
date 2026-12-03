@@ -3,7 +3,7 @@ name = "kibana-quest"
 version = "0.1.0"
 description = "A single-player Kibana incident response playground"
 requires-python = ">=3.11"
-dependencies = ["aiohttp>=3.9,<4", "psycopg[binary]>=3.2,<4", "pyyaml>=6.0,<7"]
+dependencies = ["aiohttp>=3.9,<4", "prometheus-client>=0.21,<1", "psycopg[binary]>=3.2,<4", "pyyaml>=6.0,<7"]
 
 [dependency-groups]
 dev = ["pytest>=8,<10"]

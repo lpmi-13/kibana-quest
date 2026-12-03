@@ -174,13 +174,40 @@ class Quest:
         self.evaluator.release_decoy = self.incident.decoy
         self.save()
 
+    @staticmethod
+    def commit_catalog_setting(column):
+        repo = Path("/var/lib/quest/seed")
+        with open("/var/lib/quest/git.lock", "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            subprocess.run(["git", "fetch", "origin", "main"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "reset", "--hard", "origin/main"], cwd=repo, check=True, capture_output=True)
+            path = repo / "apps" / "catalog" / "deployment.yaml"
+            current = path.read_text()
+            expected = "- name: CHECKOUT_STOCK_COLUMN\n          value: stock"
+            if expected not in current:
+                raise RuntimeError("Expected catalog setting is missing from the platform repo.")
+            path.write_text(current.replace(expected,
+                                            f"- name: CHECKOUT_STOCK_COLUMN\n          value: {column}", 1))
+            subprocess.run(["git", "add", str(path.relative_to(repo))], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "commit", "-m", "Adjust checkout availability setting"],
+                           cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "push", "origin", "main"], cwd=repo, check=True, capture_output=True)
+            return subprocess.run(["git", "rev-parse", "HEAD"], cwd=repo, check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+    async def inject_deep_error(self):
+        bad = await asyncio.to_thread(self.commit_catalog_setting, self.incident.fault)
+        self.incident = replace(self.incident, value=bad)
+        self.evaluator.deep_error = True
+        self.save()
+
     async def prepare(self):
         if not await self.wait_for_shop():
             raise RuntimeError("The shop or Kibana did not become ready within eight minutes.")
         await asyncio.sleep(45)
         seed = secrets.randbits(64)
-        kind = os.environ.get("QUEST_KIND") or ("lock", "client", "release")[seed % 3]
-        if kind not in {"lock", "client", "release"}:
+        kind = os.environ.get("QUEST_KIND") or None
+        if kind is not None and kind not in {"lock", "client", "release", "deep_error"}:
             raise RuntimeError("Unknown incident kind")
         self.incident = choose(seed, kind)
         self.save()
@@ -188,8 +215,10 @@ class Quest:
             await self.inject_lock()
         elif self.incident.kind == "client":
             await self.inject_client()
-        else:
+        elif self.incident.kind == "release":
             await self.inject_release()
+        else:
+            await self.inject_deep_error()
         for _ in range(24):
             if await self.evaluator.impact(self.session):
                 for _ in range(18):
@@ -213,9 +242,11 @@ class Quest:
                     self.evaluator.backup_pid = (await (await self.backup.execute("SELECT pg_backend_pid()")).fetchone())[0]
                 elif self.incident.kind == "client":
                     await self.inject_client()
-                else:
+                elif self.incident.kind == "release":
                     self.evaluator.release = True
                     self.evaluator.release_decoy = self.incident.decoy
+                elif self.incident.kind == "deep_error":
+                    self.evaluator.deep_error = True
             while self.clock.phase in {"active", "checking"}:
                 report = await self.evaluator.evaluate(self.session)
                 self.clock.tick(time.time(), report.recovered)
@@ -255,6 +286,8 @@ class Quest:
                 pass
         self.evaluator.backup_pid = None
         self.evaluator.abusive_client = None
+        self.evaluator.release = False
+        self.evaluator.deep_error = False
         self.clock = IncidentClock()
         self.incident = None
         self.started = None

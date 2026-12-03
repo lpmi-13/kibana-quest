@@ -8,7 +8,7 @@ For the current implementation state, outstanding work and handoff notes, read t
 
 ## Current scope
 
-The local implementation includes five VM images, the shop, synthetic customers, Elasticsearch and Kibana 9.5.2, log backfill and shipping, a Lens dashboard and alert rules, a platform Git server and reconciler, runbooks, an incident page, a private clock and evaluator, and three first-slice fault paths. The release fault currently affects orders, with a healthy catalog release as a decoy. The client and lock faults draw a fresh client name or database application name.
+The local implementation includes five VM images, the shop, synthetic customers, Elasticsearch and Kibana 9.5.2, log backfill and shipping, a Lens dashboard and alert rules, a platform Git server and reconciler, runbooks, an incident page, a private clock and evaluator, and three first-slice fault paths. The release fault draws orders or storefront and a healthy catalog or fulfilment release as a decoy. The client and lock faults draw a fresh client name or database application name.
 
 The real-VM checks and publication gates are outstanding. [Spike results](docs/spike-results.md) separates measured local results from checks that still need a playground. No playground URL exists yet. Slice 2 traces and incidents are not implemented.
 
@@ -34,13 +34,13 @@ make service-tests
 make images TAG=dev
 ```
 
-`make images` generates disposable credentials under ignored `rootfs/generated/`, builds the shop images, saves them into the cluster VM images, and builds all five rootfs images. The manual `playground/publish.sh` script pushes immutable tags and records digests. Publish only after a real-VM incident passes its intended and wrong-fix checks and the matching ELK-Guide release gate clears.
+`make images` generates disposable credentials under ignored `rootfs/generated/`, builds the shop images, saves them into the cluster VM images, and builds all five rootfs images. For a shop-only edit within the same generated credential set, `make shop-rootfs TAG=dev` rebuilds the archive and both k3s VM images. After testing the uploaded `dev` images on real VMs, `playground/publish.sh vN` promotes those exact digests to the next version tag and updates the catalog manifest. Publish only after a real-VM incident passes its intended and wrong-fix checks and the matching ELK-Guide release gate clears.
 
 The real-VM harness accepts a published tag or an existing debug session:
 
 ```sh
-uv run --group dev python e2e/run.py --tag v1 --kind lock
-uv run --group dev python e2e/run.py --tag v1 --kind lock --repair wrong
+uv run --group dev python e2e/run.py --tag v3 --kind lock
+uv run --group dev python e2e/run.py --tag v3 --kind lock --repair wrong
 uv run --group dev python e2e/run.py --session <session-id> --repair auto
 ```
 

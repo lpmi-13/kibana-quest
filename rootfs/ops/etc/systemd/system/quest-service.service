@@ -1,7 +1,7 @@
 [Unit]
 Description=Kibana Quest incident service
-Requires=quest-backfill.service quest-platform-init.service quest-kibana-setup.service
-Wants=network-online.target nginx.service kibana.service
+Requires=quest-backfill.service quest-platform-init.service
+Wants=network-online.target nginx.service kibana.service quest-kibana-setup.service
 After=network-online.target nginx.service kibana.service quest-backfill.service quest-platform-init.service quest-kibana-setup.service
 [Service]
 Type=simple

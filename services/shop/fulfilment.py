@@ -8,12 +8,13 @@ import json
 
 import psycopg
 from aiohttp import web
+from opentelemetry import trace
+from opentelemetry.trace import SpanKind, Status, StatusCode
 from prometheus_client import CONTENT_TYPE_LATEST, CollectorRegistry, Counter, Gauge, generate_latest
 
 import settings as settings_module
+import tracing
 from recycling_pool import RecyclingPool
-
-log = logging.getLogger("fulfilment")
 
 CLAIM = """
 WITH next AS (
@@ -32,33 +33,65 @@ FROM orders WHERE status = 'pending'
 async def run_once(pool):
     """Process one batch and return (processed, backlog, oldest_age_seconds)."""
     async with pool.connection() as conn:
-        cursor = await conn.execute(CLAIM)
-        processed = len(await cursor.fetchall())
-        cursor = await conn.execute(BACKLOG)
-        backlog, oldest = await cursor.fetchone()
+        with trace.get_tracer("fulfilment").start_as_current_span(
+            "UPDATE orders", kind=SpanKind.CLIENT,
+            attributes={"db.system.name": "postgresql", "db.operation.name": "UPDATE",
+                        "db.collection.name": "orders"},
+        ) as span:
+            try:
+                cursor = await conn.execute(CLAIM)
+                processed = len(await cursor.fetchall())
+            except psycopg.Error as exc:
+                span.record_exception(exc)
+                span.set_status(Status(StatusCode.ERROR, str(exc)))
+                raise
+        with trace.get_tracer("fulfilment").start_as_current_span(
+            "SELECT pending orders", kind=SpanKind.CLIENT,
+            attributes={"db.system.name": "postgresql", "db.operation.name": "SELECT",
+                        "db.collection.name": "orders"},
+        ) as span:
+            try:
+                cursor = await conn.execute(BACKLOG)
+                backlog, oldest = await cursor.fetchone()
+            except psycopg.Error as exc:
+                span.record_exception(exc)
+                span.set_status(Status(StatusCode.ERROR, str(exc)))
+                raise
     return processed, int(backlog), float(oldest)
 
 
 async def loop(pool, processed, errors, backlog, oldest, interval=1.0):
     while True:
-        try:
-            count, depth, age = await run_once(pool)
-            processed.inc(count)
-            backlog.set(depth)
-            oldest.set(age)
-            if count:
+        with trace.get_tracer("fulfilment").start_as_current_span("fulfilment batch") as span:
+            try:
+                count, depth, age = await run_once(pool)
+                processed.inc(count)
+                backlog.set(depth)
+                oldest.set(age)
+                span.set_attribute("fulfilment.orders_processed", count)
+                if count:
+                    print(json.dumps({
+                        "service.name": "fulfilment", "service.version": os.environ.get("SERVICE_VERSION", "1.0.0"),
+                        "event.outcome": "success", "log.level": "info",
+                        "trace.id": tracing.active_trace_id(), "message": f"finished {count} orders",
+                    }), flush=True)
+            except psycopg.Error as exc:
+                errors.inc()
+                span.record_exception(exc)
+                span.set_status(Status(StatusCode.ERROR, str(exc)))
                 print(json.dumps({
                     "service.name": "fulfilment", "service.version": os.environ.get("SERVICE_VERSION", "1.0.0"),
-                    "event.outcome": "success", "log.level": "info", "message": f"finished {count} orders",
+                    "event.outcome": "failure", "log.level": "error",
+                    "trace.id": tracing.active_trace_id(),
+                    "error.type": type(exc).__name__, "error.message": str(exc).strip(),
+                    "message": "could not process orders",
                 }), flush=True)
-        except psycopg.Error as exc:
-            errors.inc()
-            log.error("could not process orders: %s", str(exc).strip())
         await asyncio.sleep(interval)
 
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    provider = tracing.configure("fulfilment")
     settings = settings_module.from_env("fulfilment")
     pool = RecyclingPool(settings.conninfo, 1, settings.lifetime_min, settings.lifetime_max)
 
@@ -85,6 +118,8 @@ def main():
     async def stop_loop(app):
         app["loop"].cancel()
         await pool.close()
+        if provider is not None:
+            provider.shutdown()
 
     app = web.Application()
     app.router.add_get("/metrics", metrics)

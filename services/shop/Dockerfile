@@ -6,9 +6,11 @@ RUN pip install --no-cache-dir --root-user-action=ignore -r /dev/stdin <<'REQUIR
 aiohttp==3.13.5
 prometheus-client==0.21.1
 psycopg[binary]==3.3.8
+opentelemetry-sdk==1.45.3
+opentelemetry-exporter-otlp-proto-http==1.45.3
 REQUIREMENTS
 WORKDIR /app
-COPY recycling_pool.py settings.py ./
+COPY recycling_pool.py settings.py tracing.py ./
 USER 10001:10001
 
 FROM base AS catalog

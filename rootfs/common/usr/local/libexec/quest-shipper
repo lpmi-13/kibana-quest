@@ -2,6 +2,7 @@
 """Small at-least-once shipper for the shop's edge, database and pod logs."""
 
 import glob
+import hashlib
 import json
 import os
 import re
@@ -39,7 +40,8 @@ def parse(path, line):
     match = CRI.match(line)
     if match:
         stamp, stream, message = match.groups()
-        service = Path(path).parts[-3].split("_")[1].split("-")[0]
+        pod = Path(path).parts[-3].split("_", 2)[1]
+        service = Path(path).parts[-2]
         try:
             event = json.loads(message)
             if not isinstance(event, dict):
@@ -50,7 +52,12 @@ def parse(path, line):
             event["message"] = event.pop("msg")
         if "level" in event and "log.level" not in event:
             event["log.level"] = str(event.pop("level")).lower()
+        if "error" in event and not isinstance(event["error"], dict):
+            # Go slog writes an error as a string. Elasticsearch already maps
+            # error as an object because 5xx edge records have error.type.
+            event["error.message"] = str(event.pop("error"))
         event.setdefault("service.name", service)
+        event.setdefault("service.node.name", pod)
         event.setdefault("@timestamp", stamp)
         event.setdefault("log.level", "error" if stream == "stderr" else "info")
         return event
@@ -68,8 +75,8 @@ def parse(path, line):
 
 def post(events):
     lines = []
-    for event in events:
-        lines.append(json.dumps({"index": {"_index": "shop-logs"}}))
+    for document_id, event in events:
+        lines.append(json.dumps({"index": {"_index": "shop-logs", "_id": document_id}}))
         lines.append(json.dumps(event))
     request = urllib.request.Request(
         ES + "/_bulk?pipeline=quest-logs", data=("\n".join(lines) + "\n").encode(),
@@ -77,7 +84,9 @@ def post(events):
     with urllib.request.urlopen(request, timeout=10) as response:
         body = json.load(response)
         if body.get("errors"):
-            raise ValueError("Elasticsearch rejected some shop logs")
+            first = next(item["index"]["error"] for item in body["items"]
+                         if item["index"].get("error"))
+            raise ValueError(f"Elasticsearch rejected shop log: {first['type']}: {first['reason']}")
 
 
 def cycle(offsets):
@@ -92,7 +101,10 @@ def cycle(offsets):
                     start = 0
                 with open(name, encoding="utf-8", errors="replace") as source:
                     source.seek(start)
-                    for line in source:
+                    while line := source.readline():
+                        # A stable ID makes a partially accepted bulk safe to retry.
+                        line_start = start
+                        start = source.tell()
                         event = parse(name, line.strip())
                         if event:
                             event.setdefault("@timestamp", now())
@@ -101,7 +113,10 @@ def cycle(offsets):
                             event.setdefault("log.level", "info")
                             if event.get("http.response.status_code", 0) >= 500:
                                 event.setdefault("error.type", "UpstreamError")
-                            events.append(event)
+                            document_id = hashlib.sha256(
+                                f"{socket.gethostname()}\0{name}\0{line_start}\0{line}".encode()
+                            ).hexdigest()
+                            events.append((document_id, event))
                     changed[name] = source.tell()
             except FileNotFoundError:
                 continue

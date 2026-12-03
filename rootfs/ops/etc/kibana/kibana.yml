@@ -3,7 +3,6 @@ server.port: 5601
 server.basePath: "/kibana"
 server.rewriteBasePath: true
 elasticsearch.hosts: ["http://127.0.0.1:9200"]
-xpack.security.enabled: false
 xpack.security.showInsecureClusterWarning: false
 xpack.encryptedSavedObjects.encryptionKey: "kibana-quest-lab-only-key-9-5-2-x"
 telemetry.enabled: false

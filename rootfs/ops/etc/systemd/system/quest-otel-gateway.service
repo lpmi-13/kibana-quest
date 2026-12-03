@@ -1,0 +1,16 @@
+[Unit]
+Description=Quest OpenTelemetry gateway
+After=network-online.target elasticsearch.service
+Wants=network-online.target elasticsearch.service
+
+[Service]
+Type=simple
+Environment=ELASTIC_AGENT_OTEL=true
+Environment=ELASTIC_ENDPOINT=http://127.0.0.1:9200
+ExecStart=/usr/local/bin/elastic-otel-collector --config /etc/quest/otel-gateway.yml
+Restart=always
+RestartSec=3
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target

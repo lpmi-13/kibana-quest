@@ -45,6 +45,8 @@ spec:
         env:
         - name: SERVICE_VERSION
           value: 1.0.0
+        - name: CHECKOUT_STOCK_COLUMN
+          value: stock
         - name: DB_POOL_SIZE
           value: '3'
         - name: DB_PASSWORD

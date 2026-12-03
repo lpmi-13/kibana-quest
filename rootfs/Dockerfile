@@ -2,6 +2,7 @@
 # One image target per iximiuz VM. All runtime inputs are copied into the image.
 FROM docker.elastic.co/elasticsearch/elasticsearch:9.5.2 AS elasticsearch-dist
 FROM docker.elastic.co/kibana/kibana:9.5.2 AS kibana-dist
+FROM docker.elastic.co/elastic-agent/elastic-agent:9.5.2 AS elastic-agent-dist
 FROM ghcr.io/iximiuz/labs/rootfs:ubuntu-26-04@sha256:9be358de5a0eee258adf110f6fd33f1dfea39acf71d17754920c954a83563145 AS base
 USER root
 ENV HOME=/root
@@ -92,9 +93,13 @@ RUN useradd --system --home /opt/elasticsearch --shell /usr/sbin/nologin elastic
     && useradd --system --home /opt/kibana --shell /usr/sbin/nologin kibana
 COPY --chown=elasticsearch:elasticsearch --from=elasticsearch-dist /usr/share/elasticsearch /opt/elasticsearch
 COPY --chown=kibana:kibana --from=kibana-dist /usr/share/kibana /opt/kibana
+COPY --from=elastic-agent-dist /usr/share/elastic-agent/data/elastic-agent-*/components/elastic-otel-collector /usr/local/bin/elastic-otel-collector
+COPY --from=elastic-agent-dist /usr/share/elastic-agent/data/elastic-agent-*/components/LICENSE.txt /usr/share/doc/elastic-otel-collector/LICENSE.txt
+COPY --from=elastic-agent-dist /usr/share/elastic-agent/data/elastic-agent-*/components/NOTICE.txt /usr/share/doc/elastic-otel-collector/NOTICE.txt
 COPY --from=elasticsearch-dist /usr/share/elasticsearch/config /etc/elasticsearch
 COPY --from=kibana-dist /usr/share/kibana/config /etc/kibana
 COPY rootfs/ops/ /
+COPY tracing/gateway.yml /etc/quest/otel-gateway.yml
 COPY platform/ /opt/quest/platform-template/
 COPY services/quest/quest /opt/quest/quest
 COPY services/synth/synth.py /opt/quest/synth.py
@@ -104,9 +109,10 @@ COPY rootfs/generated/ops.env /etc/quest/ops.env
 RUN set -eu; \
     install -d -o elasticsearch -g elasticsearch /var/lib/elasticsearch; \
     install -d -o kibana -g kibana /var/lib/kibana; \
+    chown -R elasticsearch:elasticsearch /etc/elasticsearch; \
     chmod 600 /etc/quest/kubeconfig /etc/quest/ops.env; \
     rm -f /etc/nginx/sites-enabled/default; \
     ln -s /etc/nginx/sites-available/shop /etc/nginx/sites-enabled/shop; \
-    systemctl enable elasticsearch kibana quest-ingest-setup quest-kibana-setup quest-backfill nginx quest-platform-init quest-git quest-reconcile quest-bot quest-synth quest-service
+    systemctl enable elasticsearch kibana quest-otel-gateway quest-ingest-setup quest-kibana-setup quest-backfill nginx quest-platform-init quest-git quest-reconcile quest-bot quest-synth quest-service
 USER laborant
 ENV HOME=/home/laborant
