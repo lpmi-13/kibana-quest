@@ -355,6 +355,8 @@ class Quest:
         result = {"phase": phase, "remaining": round(self.clock.remaining(time.time())),
                   "message": self.incident.page(self.started, datetime.now(timezone.utc))
                   if self.incident and self.started else None}
+        if phase == "preparing":
+            result["preparation_elapsed"] = round(time.monotonic())
         if phase == "setup_failed":
             result["reason"] = self.reason
         if phase in {"resolved", "resolved_late", "given_up"} and self.incident:
@@ -415,7 +417,7 @@ def build_app(quest=None):
 
 
 def main():
-    web.run_app(build_app(), host="0.0.0.0", port=8080, access_log=None, print=None)
+    web.run_app(build_app(), host="127.0.0.1", port=8081, access_log=None, print=None)
 
 
 if __name__ == "__main__":

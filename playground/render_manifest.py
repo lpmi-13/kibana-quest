@@ -42,7 +42,7 @@ def build(name, tag, digests, debug=False, kind=None):
         machines.append(machine)
     tabs = [
         {"id": "incident", "kind": "http-port", "name": "Incident", "machine": "ops-01", "number": 8080, "access": "public"},
-        {"id": "kibana", "kind": "http-port", "name": "Kibana", "machine": "ops-01", "number": 5601, "access": "public"},
+        {"id": "kibana", "kind": "http-port", "name": "Kibana", "machine": "ops-01", "number": 5602, "access": "public"},
         {"id": "terminal", "kind": "terminal", "name": "Terminal", "machine": "desk-01"},
         {"id": "ide", "kind": "ide", "name": "IDE", "machine": "desk-01"},
     ]
@@ -53,7 +53,7 @@ def build(name, tag, digests, debug=False, kind=None):
         "kind": "playground", "name": name, "base": "flexbox", "title": "Kibana Quest",
         "description": "A small shop is in trouble. Use Kibana to find the cause, then repair it in 30 minutes.",
         "categories": ["linux", "kubernetes", "observability"],
-        "markdown": "Open the Incident tab. The shop is already running. Use Kibana and the runbooks in the IDE to fix the problem.",
+        "markdown": "The Incident tab opens first. Wait there while the lab prepares. When the incident appears, use Kibana and the runbooks in the IDE to fix the problem.",
         "playground": {
             "networks": [{"name": "local", "subnet": "172.16.0.0/24"}],
             "machines": machines, "tabs": tabs,
@@ -75,10 +75,46 @@ def build(name, tag, digests, debug=False, kind=None):
     return manifest
 
 
+def release_snapshots(directory):
+    return [(int(match.group(1)), path) for path in directory.glob("v*.yaml")
+            if (match := re.fullmatch(r"v([0-9]+)\.yaml", path.name))]
+
+
+def published_name(directory=ROOT / "playground"):
+    current = directory / "manifest.yaml"
+    if not current.exists():
+        snapshots = release_snapshots(directory)
+        if not snapshots:
+            return None
+        current = max(snapshots)[1]
+    return yaml.safe_load(current.read_text())["name"]
+
+
 def current_name():
-    if MANIFEST.exists():
-        return yaml.safe_load(MANIFEST.read_text())["name"]
-    return "kibana-quest"
+    return published_name() or "kibana-quest"
+
+
+def next_release_tag(directory=ROOT / "playground"):
+    versions = [version for version, _ in release_snapshots(directory)]
+    current = directory / "manifest.yaml"
+    if current.exists():
+        machines = yaml.safe_load(current.read_text())["playground"]["machines"]
+        sources = {machine["name"]: machine["drives"][0]["source"] for machine in machines}
+        if set(sources) != {row[0] for row in VMS}:
+            raise ValueError(f"{current} does not contain the five Quest machines")
+        current_versions = set()
+        for name, target, *_ in VMS:
+            prefix = f"oci://{REGISTRY}/kibana-quest-{target}-rootfs:"
+            match = re.fullmatch(re.escape(prefix) + r"v([0-9]+)@sha256:[0-9a-f]{64}", sources[name])
+            if not match:
+                raise ValueError(f"{current} has an unpinned or invalid image for {name}")
+            current_versions.add(int(match.group(1)))
+        if len(current_versions) != 1:
+            raise ValueError(f"{current} has mixed release versions")
+        versions.extend(current_versions)
+    if not versions:
+        raise ValueError("no published Quest version found in manifest.yaml or vN.yaml")
+    return f"v{max(versions) + 1}"
 
 
 def main():

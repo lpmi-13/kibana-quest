@@ -2,7 +2,7 @@
 
 Kibana Quest is a one-player iximiuz Labs incident playground. A small shop is already running when the session opens. The Incident tab names a customer problem and starts a 30-minute repair clock. Kibana holds the evidence. The learner makes a repair from the workstation with git or psql. An evaluator on the private operations VM checks customer journeys and side effects.
 
-The design and shared contract are in `../plan-docs/KIBANA_QUEST.md`. This repository is self-contained at build and run time. Shop code and the Lens generator were copied into this directory from Break Team and ELK-Guide, then adapted here.
+The design and shared contract are in `../plan-docs/KIBANA_QUEST.md`. This repository is self-contained at build and run time. Shop code and the Lens generator were copied into this directory from Break Team and Kibana Guide (named ELK-Guide until 2026-12-07), then adapted here.
 
 For the current implementation state, outstanding work and handoff notes, read the [local ledger](LEDGER.md). It copies the Quest rows from the original plan and records evidence separately from the shared ledger's status.
 
@@ -34,7 +34,7 @@ make service-tests
 make images TAG=dev
 ```
 
-`make images` generates disposable credentials under ignored `rootfs/generated/`, builds the shop images, saves them into the cluster VM images, and builds all five rootfs images. For a shop-only edit within the same generated credential set, `make shop-rootfs TAG=dev` rebuilds the archive and both k3s VM images. After testing the uploaded `dev` images on real VMs, `playground/publish.sh vN` promotes those exact digests to the next version tag and updates the catalog manifest. Publish only after a real-VM incident passes its intended and wrong-fix checks and the matching ELK-Guide release gate clears.
+`make images` generates disposable credentials under ignored `rootfs/generated/`, builds the shop images, saves them into the cluster VM images, and builds all five rootfs images. For a shop-only edit within the same generated credential set, `make shop-rootfs TAG=dev` rebuilds the archive and both k3s VM images. After testing the uploaded `dev` images on real VMs, `bash playground/publish.sh` increments the latest pinned release version, promotes those exact `dev` digests, updates the catalog manifest, and saves `playground/vN.yaml`. An explicit `vN` and optional tested source tag still work. Publish only after a real-VM incident passes its intended and wrong-fix checks and the matching Kibana Guide release gate clears.
 
 The real-VM harness accepts a published tag or an existing debug session:
 

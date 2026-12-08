@@ -33,3 +33,47 @@ server {
     location = /healthz { return 404; }
     include /etc/nginx/quest-routes.conf;
 }
+
+# Serve the Incident tab as soon as nginx starts. The controller starts later,
+# after the shop, backfill and Kibana setup have finished.
+server {
+    listen 8080;
+    server_name _;
+    access_log off;
+
+    location = / {
+        proxy_pass http://127.0.0.1:8081;
+        proxy_intercept_errors on;
+        error_page 502 503 504 =200 /preparing.html;
+    }
+    location = /preparing.html {
+        internal;
+        root /usr/share/nginx/html;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:8081;
+        proxy_set_header Host $host;
+    }
+}
+
+# Opening Kibana before the incident is ready should explain the wait instead
+# of exposing a proxy error or Kibana's half-initialized interface.
+server {
+    listen 5602;
+    server_name _;
+    access_log off;
+
+    location = / {
+        root /usr/share/nginx/html;
+        try_files /kibana-wait.html =404;
+        add_header Cache-Control "no-store";
+    }
+    location = /quest-state {
+        proxy_pass http://127.0.0.1:8081/state;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:5601;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+    }
+}

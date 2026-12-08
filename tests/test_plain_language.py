@@ -1,4 +1,4 @@
-"""Learner copy uses the ELK-Guide avoid list and short sentences."""
+"""Learner copy uses the Kibana Guide avoid list and short sentences."""
 
 import json
 import re
@@ -35,10 +35,10 @@ def text_files():
     for path in (ROOT / "runbooks").glob("*.md"):
         content = re.sub(r"```.*?```", "", path.read_text(), flags=re.S)
         yield path, content
-    parser = VisibleText()
-    path = ROOT / "services/quest/quest/page.html"
-    parser.feed(path.read_text())
-    yield path, " ".join(parser.parts)
+    for path in (ROOT / "services/quest/quest/page.html", ROOT / "services/quest/quest/kibana-wait.html"):
+        parser = VisibleText()
+        parser.feed(path.read_text())
+        yield path, " ".join(parser.parts)
     started = datetime(2026, 12, 2, 14, 2, tzinfo=timezone.utc)
     for kind in ("release", "client", "lock", "deep_error", "slow_query", "retries"):
         incident = choose(17, kind)

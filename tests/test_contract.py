@@ -42,6 +42,8 @@ def test_manifest_has_five_isolated_vms_and_four_learner_tabs():
     assert sum(machine["resources"]["cpuCount"] for machine in machines.values()) == 10
     assert {tab["kind"] for tab in result["tabs"]} == {"http-port", "terminal", "ide"}
     assert {tab["name"] for tab in result["tabs"]} == {"Incident", "Kibana", "Terminal", "IDE"}
+    assert result["tabs"][0]["name"] == "Incident"
+    assert next(tab for tab in result["tabs"] if tab["name"] == "Kibana")["number"] == 5602
 
 
 def test_published_manifest_requires_every_digest():

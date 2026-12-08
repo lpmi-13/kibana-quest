@@ -10,6 +10,14 @@
     h1 { font-size: 2rem; margin-bottom: .4rem; }
     #clock { font-variant-numeric: tabular-nums; font-size: 3rem; font-weight: 700; }
     .card { border: 1px solid #4d5c72; border-radius: 12px; padding: 1.5rem; margin: 1.2rem 0; background: #1b2839; }
+    #preparing { text-align: center; padding: 2.5rem 1.5rem; }
+    #preparing h2 { margin: 0 0 .5rem; }
+    #preparing p { margin: .6rem 0; }
+    #prep-estimate { font-variant-numeric: tabular-nums; font-weight: 700; }
+    progress { display: block; width: 100%; height: 10px; margin: 1.5rem 0 .8rem; accent-color: #8ed5ff; }
+    progress::-webkit-progress-bar { background: #354459; border-radius: 999px; }
+    progress::-webkit-progress-value { background: linear-gradient(90deg, #438bce, #8ed5ff); border-radius: 999px; transition: width 1s ease; }
+    progress::-moz-progress-bar { background: linear-gradient(90deg, #438bce, #8ed5ff); border-radius: 999px; }
     button { background: #e8be58; border: 0; border-radius: 6px; padding: .7rem 1rem; font: inherit; cursor: pointer; }
     a { color: #8ed5ff; }
     li { margin: .4rem 0; }
@@ -17,23 +25,58 @@
 </head>
 <body>
   <h1>Kibana Quest</h1>
-  <p id="status">Preparing your shift</p>
-  <div class="card">
+  <p id="status">Preparing your lab</p>
+  <section id="preparing" class="card" aria-label="Lab preparation">
+    <h2>Please wait here</h2>
+    <p>The shop, its logs and Kibana are starting. Your incident will appear in this tab when they are ready.</p>
+    <progress id="prep-progress" value="0" max="100" aria-label="Estimated lab preparation progress"></progress>
+    <p id="prep-estimate" role="status">About 4 minutes left</p>
+    <p>The 30-minute repair clock starts when the incident appears.</p>
+  </section>
+  <div id="incident" class="card" hidden>
     <div id="clock" aria-live="off">30:00</div>
     <p id="message">The shop is starting. This can take a few minutes.</p>
   </div>
   <button id="give-up" hidden>Give up</button>
   <button id="restart" hidden>Fresh start</button>
-  <iframe id="warm-kibana" title="Kibana loading" src="/kibana/app/discover" hidden></iframe>
+  <iframe id="warm-kibana" title="Kibana loading" hidden></iframe>
   <section id="reveal" hidden class="card"><h2>What happened</h2><p id="cause"></p><p id="value"></p><p id="fix"></p><a id="discover">Open the logs in Kibana</a><h3>Guide scenarios</h3><ul id="guide"></ul></section>
   <script>
     const byId = (id) => document.getElementById(id);
-    const labels = {preparing: 'Preparing your shift', active: 'Customers affected', checking: 'Checking that the fix holds', resolved: 'Resolved', resolved_late: 'Resolved after 30 minutes', given_up: 'Given up', setup_failed: 'Preparation failed'};
+    const labels = {preparing: 'Preparing your lab', active: 'Customers affected', checking: 'Checking that the fix holds', resolved: 'Resolved', resolved_late: 'Resolved after 30 minutes', given_up: 'Given up', setup_failed: 'Preparation failed'};
+    const prepStarted = Date.now();
+    const prepEstimateSeconds = 240;
+    let serverElapsed = null;
+    let hasState = false;
+    let kibanaWarmed = false;
+    function showEstimate() {
+      const elapsed = serverElapsed === null ? (Date.now() - prepStarted) / 1000 : serverElapsed + (Date.now() - lastStateAt) / 1000;
+      const left = prepEstimateSeconds - elapsed;
+      byId('prep-progress').value = Math.min(90, Math.round(90 * Math.max(0, elapsed) / prepEstimateSeconds));
+      byId('prep-estimate').textContent = left > 0
+        ? `About ${Math.ceil(left / 60)} ${Math.ceil(left / 60) === 1 ? 'minute' : 'minutes'} left`
+        : 'Taking longer than expected. Please keep this tab open.';
+    }
+    let lastStateAt = 0;
     async function update() {
       try {
         const response = await fetch('/state', {cache: 'no-store'});
+        if (!response.ok) throw new Error('The incident service is starting');
         const state = await response.json();
-        byId('status').textContent = labels[state.phase] || 'Preparing your shift';
+        hasState = true;
+        if (!kibanaWarmed && state.phase !== 'setup_failed') {
+          byId('warm-kibana').src = '/kibana/app/discover';
+          kibanaWarmed = true;
+        }
+        const preparing = state.phase === 'preparing';
+        byId('preparing').hidden = !preparing;
+        byId('incident').hidden = preparing;
+        if (preparing && Number.isFinite(state.preparation_elapsed)) {
+          serverElapsed = state.preparation_elapsed;
+          lastStateAt = Date.now();
+        }
+        if (preparing) showEstimate();
+        byId('status').textContent = labels[state.phase] || 'Preparing your lab';
         byId('clock').textContent = `${String(Math.floor(state.remaining / 60)).padStart(2, '0')}:${String(state.remaining % 60).padStart(2, '0')}`;
         byId('message').textContent = state.message || state.reason || 'The shop is starting. This can take a few minutes.';
         byId('give-up').hidden = !['active', 'checking'].includes(state.phase);
@@ -46,11 +89,15 @@
           byId('discover').href = `/kibana${state.reveal.discover}`;
           byId('guide').replaceChildren(...state.reveal.guide.map((name) => { const item = document.createElement('li'); item.textContent = name; return item; }));
         }
-      } catch (_) { byId('status').textContent = 'Waiting for the shop'; }
+      } catch (_) {
+        if (hasState) return;
+        byId('status').textContent = 'Preparing your lab';
+        showEstimate();
+      }
     }
     byId('give-up').onclick = async () => { await fetch('/give-up', {method: 'POST'}); update(); };
     byId('restart').onclick = async () => { await fetch('/restart', {method: 'POST'}); update(); };
-    update(); setInterval(update, 1000);
+    showEstimate(); update(); setInterval(update, 1000);
   </script>
 </body>
 </html>

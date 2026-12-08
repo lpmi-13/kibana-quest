@@ -102,6 +102,8 @@ COPY rootfs/ops/ /
 COPY tracing/gateway.yml /etc/quest/otel-gateway.yml
 COPY platform/ /opt/quest/platform-template/
 COPY services/quest/quest /opt/quest/quest
+COPY services/quest/quest/page.html /usr/share/nginx/html/preparing.html
+COPY services/quest/quest/kibana-wait.html /usr/share/nginx/html/kibana-wait.html
 COPY services/synth/synth.py /opt/quest/synth.py
 COPY services/payment/provider.py /opt/quest/payment.py
 COPY kibana/ /opt/quest/kibana/
